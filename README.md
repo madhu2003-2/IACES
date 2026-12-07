@@ -10,11 +10,11 @@ The workout model was trained on three CSVs with 19,837 sessions. It estimates 8
 2. Choose your workspace. If prompted, connect GitHub and select `madhu2003-2/IACES`, branch `main`. Use the root `render.yaml` and give the Blueprint a name such as `iaces`.
 3. Review the single **Free** web service, `iaces-fitpredict`, and click **Deploy Blueprint**. The configuration supplies the Python version and build and start commands.
 4. Open the service, wait for **Live**, and click the displayed `onrender.com` URL. This is the link to share. If a build fails, open the deploy log to see the first error.
-5. In **Predict calories**, leave the workout duration at **45 minutes** and click **Predict calories**. The bundled model should return **379.88 kcal**. Save a goal with a nickname to try daily check-ins and the food log, then open **Workout history** to see the entries.
+5. In **Goal**, save a goal with a nickname and dates. Open **Daily check-in**, select a dataset workout type, leave the duration at **45 minutes**, and click **Save and estimate calories**. The bundled model should return **379.88 kcal**. Try **Food log**, then **Analytics** and **Workout history** to view the saved entries.
 
 The public URL serves Streamlit. Flask runs privately inside the same service. Each browser session gets a separate temporary SQLite database. Download your progress CSV before closing or refreshing the tab. The local two-window workflow below continues to support persistent SQLite or MySQL history.
 
-The build installs dependencies from `uv.lock` and downloads four verified nutrition tables from the [USDA FNDDS October 2024 release](https://fdc.nal.usda.gov/download-datasets/). The 739-byte fitted workout model and its evaluation metadata ship in `deploy/`; the training datasets, personal logs and Windows virtual environment stay local. The experimental fitness assessment endpoint is part of the local API.
+The build installs dependencies from `uv.lock` and downloads five verified nutrition and ingredient tables from the [USDA FNDDS October 2024 release](https://fdc.nal.usda.gov/download-datasets/). The 739-byte fitted workout model and its evaluation metadata ship in `deploy/`; the training datasets, personal logs and Windows virtual environment stay local. The experimental fitness assessment endpoint is part of the local API.
 
 Free services can sleep after 15 minutes of inactivity. A later visit can take about a minute to wake the app. [Render free-service details](https://render.com/docs/free)
 
@@ -148,15 +148,29 @@ Window 1 — Flask API:
 uv run python -m iaces.api.app
 ```
 
-The default address is `http://127.0.0.1:5000`. Check `GET /health`. Before training, the API reports that the model is unavailable; after training it reports `model_available: true`.
+The default address is `http://127.0.0.1:5001`. Check `GET /health`; its `service` field is `iaces-api`. Before training, the API reports that the model is unavailable; after training it reports `model_available: true`.
 
 Window 2 — Streamlit dashboard:
 
 ```powershell
-uv run streamlit run .\frontend\streamlit_app.py
+uv run streamlit run .\frontend\streamlit_app.py --server.port 8502
 ```
 
-The dashboard calls the Flask API and does not load the model directly. Set `FITPREDICT_API_URL` in `.env` if the API runs at a different address.
+Open the dashboard at `http://127.0.0.1:8502`. Its **Flask API address** must point
+to the backend at `http://127.0.0.1:5001`, not to the dashboard port. The dashboard
+reads `FITPREDICT_API_URL` from this project's `.env`; process environment values
+take precedence. Restart the relevant service after changing its settings.
+
+For an existing local `.env`, keep these connection settings together:
+
+```dotenv
+FLASK_PORT=5001
+FITPREDICT_API_URL=http://127.0.0.1:5001
+```
+
+The dashboard calls the Flask API and does not load the model directly. If a
+different API or a web page responds, **Check API** reports the address problem
+instead of suggesting model training or showing a JSON parser error.
 
 ## 6. Enable workout history (optional)
 
@@ -168,7 +182,7 @@ DATABASE_BACKEND=sqlite
 DATABASE_PATH=database/fitpredict_history.sqlite3
 ```
 
-Restart the Flask API. The SQLite file and tables are created automatically when the API first saves or loads workout history. Make a new prediction, then open the dashboard's **Workout history** tab and select **Load workout history**. Predictions made while history was disabled were not stored.
+Restart the Flask API. The SQLite file and tables are created automatically when the API first saves or loads workout history. Save a daily check-in, then open the dashboard's **Workout history** tab and select **Load workout history**. Predictions made while history was disabled were not stored.
 
 Workout history shows separate goal profile, daily check-in, food, and workout prediction logs. Named entries use the same profile ID; unnamed workout predictions have no profile ID. Saving a goal adds a snapshot to the goal log. Existing profiles receive one initial snapshot when the updated app first connects to the database. Previous overwritten goal versions cannot be recovered. Check-ins and foods are linked to the profile, not to a particular version of a goal; manually entered nutrition and food-log estimates remain separate.
 
@@ -180,9 +194,21 @@ Never commit `.env`, a real database password, or the local SQLite history file.
 
 ## 7. Record a goal and daily progress
 
-Open the dashboard's **Goal and progress** tab. Enter a profile name and save a weight-loss or weight-gain goal with age, gender, height, starting weight, and target weight. Then record dated body weight, workout duration, calories burned or consumed, protein intake, push-ups, and sit-ups. One entry is kept per date; saving again for the same date updates it. The dashboard shows weight and strength trends and lets you download your entries as a CSV.
+The dashboard has five sections in this order:
 
-The profile name is a local label and the project does not include sign-in. Use a nickname if other people can access the same computer. The FoodData Central export can be used in the **Food log and nutrition estimates** section to log foods by grams or a listed portion and see that day's estimated calories and protein. Food-log totals are separate from the optional manually entered nutrition fields in the daily check-in. These catalog estimates do not account for recipe changes or determine personal calorie/protein targets. The project still does not estimate goal completion time; it needs suitable longitudinal outcomes for that model. The workout calorie model remains a separate demonstration feature.
+1. **Goal:** name, start date, end date, weight-loss or weight-gain goal, age, gender, height, starting weight, and target weight. End date cannot precede start date. Dates are chosen by the user, not predicted.
+2. **Daily check-in:** name, date, age, gender, weight, workout duration, dataset workout type, and heart rate. **Save and estimate calories** uses the existing trained model and saves the estimate with the entry. One entry is kept per name/date; saving again updates it. Optional nutrition totals, push-ups, and sit-ups remain available.
+3. **Food log:** date, Veg/Non-veg filter, name, optional search, and selection from all matching catalog items. Log grams or a listed portion, view daily kcal/protein totals, or remove an item. Eggs count as non-veg; milk and dairy count as veg unless other ingredients make the item non-veg.
+4. **Analytics:** filter by name and dates to view saved workout estimates, workout types, food intake, weight, and strength trends. Food-log totals remain separate from manually entered nutrition totals.
+5. **Workout history:** view and download separate goal, check-in, food, and earlier calorie-prediction logs, with the new fields included.
+
+The local datasets contain **14 workout labels**: Cardio, HIIT, Strength, Yoga, and Exercise 1–10. The ten exercise codes have no activity names in their source data and are shown as-is. `GET /workout-types` reads actual dataset columns; `deploy/workout_types.json` is a dataset-derived fallback for deployments without training CSVs.
+
+The current saved calorie model uses **workout duration only**. Other check-in details are recorded but do not change that model's estimate. This update does not train or replace models.
+
+Food categories are inferred conservatively from food and recipe ingredient descriptions in the October 2024 FoodData Central export, including `input_food.csv`. Foods with unclear ingredients are counted as unclassified and excluded from Veg/Non-veg lists. Categories are not official vegetarian certifications. Nutrition values are catalog estimates, not personalized targets.
+
+Existing databases gain nullable columns automatically. Older records remain readable; missing historic dates, workout details, and food categories remain blank rather than being invented. SQLite is migrated locally; existing MySQL installations require permission to add columns. Back up existing history before upgrading. The profile name is a local label, not a sign-in account.
 
 ## API reference
 
@@ -191,8 +217,9 @@ The profile name is a local label and the project does not include sign-in. Use 
 - `POST /calories` — JSON fields: `age`, `gender` (`Male` or `Female`), `weight` (kg), `duration` (minutes), `heart_rate` (bpm), and optional `user_name`.
 - `GET /workouts?user_name=...` — saved history when database storage is enabled.
 - `GET /fitness-profile?user_name=...` and `PUT /fitness-profile` — read or save a goal profile.
-- `GET /progress?user_name=...` and `POST /progress` — read or save dated weight, workout, nutrition, and strength check-ins.
-- `GET /foods?q=...` — search the local FoodData Central catalog (enter at least two characters).
+- `GET /workout-types` — dataset-derived workout labels and counts.
+- `GET /progress?user_name=...` and `POST /progress` — read or save a daily check-in with a server-calculated calorie estimate.
+- `GET /foods?diet_type=veg` or `non_veg` — list all foods in that category; optional `q` filters descriptions. Legacy unfiltered search requires at least two characters.
 - `POST /food-entries`, `GET /food-entries?user_name=...&entry_date=YYYY-MM-DD`, and `DELETE /food-entries/<id>?user_name=...` — estimate, save, list, and remove food-log entries. Database storage must be enabled.
 
 Example request:

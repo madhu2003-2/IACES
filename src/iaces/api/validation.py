@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from datetime import date
 from numbers import Real
+from typing import Any
+from iaces.workouts import workout_catalog
 
 
 FIELD_RULES = {
@@ -15,7 +17,7 @@ FIELD_RULES = {
 REQUIRED_FIELDS = ("age", "gender", "weight", "duration", "heart_rate")
 
 
-def validate_prediction_payload(payload: object) -> tuple[dict[str, object] | None, list[str]]:
+def validate_prediction_payload(payload: object) -> tuple[dict[str, Any] | None, list[str]]:
     if not isinstance(payload, dict):
         return None, ["Request body must be a JSON object."]
 
@@ -24,7 +26,7 @@ def validate_prediction_payload(payload: object) -> tuple[dict[str, object] | No
     if missing:
         errors.extend(f"Missing required field: {field}." for field in missing)
 
-    cleaned: dict[str, object] = {}
+    cleaned: dict[str, Any] = {}
     gender = payload.get("gender")
     if isinstance(gender, str):
         normalized_gender = gender.strip().lower()
@@ -61,7 +63,7 @@ def validate_prediction_payload(payload: object) -> tuple[dict[str, object] | No
     return (None, errors) if errors else (cleaned, [])
 
 
-def _clean_user_name(payload: dict[str, object], errors: list[str]) -> str | None:
+def _clean_user_name(payload: dict[str, Any], errors: list[str]) -> str | None:
     user_name = payload.get("user_name")
     if not isinstance(user_name, str) or not user_name.strip():
         errors.append("user_name is required and must be a non-empty string.")
@@ -73,7 +75,7 @@ def _clean_user_name(payload: dict[str, object], errors: list[str]) -> str | Non
 
 
 def _clean_number(
-    payload: dict[str, object],
+    payload: dict[str, Any],
     field: str,
     errors: list[str],
     *,
@@ -102,13 +104,13 @@ def _clean_number(
 
 def validate_fitness_profile_payload(
     payload: object,
-) -> tuple[dict[str, object] | None, list[str]]:
+) -> tuple[dict[str, Any] | None, list[str]]:
     """Validate the goal profile used by the local progress tracker."""
     if not isinstance(payload, dict):
         return None, ["Request body must be a JSON object."]
 
     errors: list[str] = []
-    cleaned: dict[str, object] = {}
+    cleaned: dict[str, Any] = {}
     user_name = _clean_user_name(payload, errors)
     if user_name is not None:
         cleaned["user_name"] = user_name
@@ -153,18 +155,29 @@ def validate_fitness_profile_payload(
         if cleaned["goal"] == "gain_weight" and target <= start:
             errors.append("For a weight-gain goal, target weight must be above starting weight.")
 
+    for field in ('start_date', 'end_date'):
+        try:
+            value = payload.get(field)
+            if not isinstance(value, str):
+                raise ValueError
+            cleaned[field] = date.fromisoformat(value).isoformat()
+        except ValueError:
+            errors.append(f'{field} is required in YYYY-MM-DD format.')
+    if 'start_date' in cleaned and 'end_date' in cleaned and cleaned['end_date'] < cleaned['start_date']:
+        errors.append('End date must be on or after start date.')
+
     return (None, errors) if errors else (cleaned, [])
 
 
 def validate_progress_payload(
     payload: object,
-) -> tuple[dict[str, object] | None, list[str]]:
+) -> tuple[dict[str, Any] | None, list[str]]:
     """Validate one dated weight, workout, nutrition, and strength check-in."""
     if not isinstance(payload, dict):
         return None, ["Request body must be a JSON object."]
 
     errors: list[str] = []
-    cleaned: dict[str, object] = {}
+    cleaned: dict[str, Any] = {}
     user_name = _clean_user_name(payload, errors)
     if user_name is not None:
         cleaned["user_name"] = user_name
@@ -191,7 +204,6 @@ def validate_progress_payload(
 
     optional_fields = (
         ("workout_duration_minutes", 0, 600, False),
-        ("calories_burned", 0, 5000, False),
         ("calories_consumed", 0, 15000, False),
         ("protein_grams", 0, 500, False),
         ("pushups", 0, 5000, True),
@@ -209,18 +221,40 @@ def validate_progress_payload(
         )
         cleaned[field] = value
 
+    for field, minimum, maximum, whole in [('age',10,100,True),('heart_rate_bpm',30,240,False)]:
+        cleaned[field] = _clean_number(payload,field,errors,minimum=minimum,maximum=maximum,
+                                       required=True,whole_number=whole)
+    gender = payload.get('gender')
+    if not isinstance(gender,str) or gender.strip().lower() not in {'male','female'}:
+        errors.append('gender must be Male or Female for the calorie model.')
+    else:
+        cleaned['gender'] = gender.strip().lower()
+    duration = cleaned.get('workout_duration_minutes')
+    if duration is None or not 1 <= duration <= 300:
+        errors.append('workout_duration_minutes must be between 1 and 300 for calorie estimation.')
+    workout_type = payload.get('workout_type', '')
+
+    if not isinstance(workout_type, str) or workout_type.strip() not in {
+        item['value'] for item in workout_catalog()['types']
+    }:
+        errors.append('Select a workout_type present in the workout dataset.')
+    else:
+        cleaned['workout_type'] = workout_type.strip()
+    
+    cleaned['calories_burned'] = None
+    cleaned['calorie_source'] = 'model'
     return (None, errors) if errors else (cleaned, [])
 
 
 def validate_food_entry_payload(
     payload: object,
-) -> tuple[dict[str, object] | None, list[str]]:
+) -> tuple[dict[str, Any] | None, list[str]]:
     """Validate a food-log request; nutrition amounts are calculated by the API."""
     if not isinstance(payload, dict):
         return None, ["Request body must be a JSON object."]
 
     errors: list[str] = []
-    cleaned: dict[str, object] = {}
+    cleaned: dict[str, Any] = {}
     user_name = _clean_user_name(payload, errors)
     if user_name is not None:
         cleaned["user_name"] = user_name
@@ -257,4 +291,8 @@ def validate_food_entry_payload(
     if amount_g is not None:
         cleaned["amount_g"] = amount_g
 
+    diet = payload.get('diet_type')
+    if diet is not None and (not isinstance(diet,str) or diet not in {'veg','non_veg'}):
+        errors.append('diet_type must be veg or non_veg.')
+    cleaned['diet_type'] = diet
     return (None, errors) if errors else (cleaned, [])

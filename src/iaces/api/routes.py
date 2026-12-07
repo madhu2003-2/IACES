@@ -29,7 +29,8 @@ from iaces.api.validation import (
 )
 from iaces.ml.predict import ModelUnavailableError
 from iaces.ml.fitness_assessment import AssessmentModelUnavailable, predict_assessment, validate as validate_assessment
-from iaces.nutrition import NutritionDataUnavailableError, estimate_food, search_foods
+from iaces.nutrition import NutritionDataUnavailableError, estimate_food, search_foods, food_catalog_counts
+from iaces.workouts import WorkoutCatalogUnavailable, workout_catalog
 
 
 LOGGER = logging.getLogger("fitpredict.api")
@@ -39,7 +40,7 @@ api = Blueprint("api", __name__)
 @api.post("/fitness-assessment")
 def fitness_assessment():
     values, errors = validate_assessment(request.get_json(silent=True))
-    if errors:
+    if errors or values is None:
         return jsonify({"success": False, "errors": errors}), 400
     try:
         result = predict_assessment(values)
@@ -57,11 +58,23 @@ def health():
     return jsonify(
         {
             "success": True,
+            "service": "iaces-api",
             "status": "ok",
             "model_available": model_available,
             "database_enabled": DATABASE_ENABLED,
         }
     ), 200
+
+
+@api.get("/workout-types")
+def workout_types():
+    try:
+        return jsonify({"success": True, **workout_catalog()}), 200
+    except WorkoutCatalogUnavailable as exc:
+        return jsonify({"success": False, "error": str(exc)}), 503
+    except Exception:
+        LOGGER.exception("Workout choices could not be loaded")
+        return jsonify({"success": False, "error": "Workout choices are unavailable."}), 503
 
 
 @api.get("/model-info")
@@ -79,7 +92,7 @@ def model_info():
 def calories():
     payload = request.get_json(silent=True)
     values, errors = validate_prediction_payload(payload)
-    if errors:
+    if errors or values is None:
         return jsonify({"success": False, "errors": errors}), 400
 
     try:
@@ -170,7 +183,7 @@ def save_fitness_profile_route():
             {"success": False, "error": "Progress tracking is disabled. Enable SQLite or MySQL in .env."}
         ), 503
     values, errors = validate_fitness_profile_payload(request.get_json(silent=True))
-    if errors:
+    if errors or values is None:
         return jsonify({"success": False, "errors": errors}), 400
     try:
         profile = save_fitness_profile(values)
@@ -203,32 +216,47 @@ def save_progress():
         return jsonify(
             {"success": False, "error": "Progress tracking is disabled. Enable SQLite or MySQL in .env."}
         ), 503
-    values, errors = validate_progress_payload(request.get_json(silent=True))
-    if errors:
+    try:
+        values, errors = validate_progress_payload(request.get_json(silent=True))
+    except (WorkoutCatalogUnavailable, OSError, ValueError) as exc:
+        return jsonify({'success':False, 'error':str(exc)}), 503
+    if errors or values is None:
         return jsonify({"success": False, "errors": errors}), 400
     try:
+        prediction_values = {'age':values['age'], 'gender':values['gender'],
+                             'weight':values['weight_kg'], 'duration':values['workout_duration_minutes'],
+                             'heart_rate':values['heart_rate_bpm']}
+        values['calories_burned'] = round(estimate_calories(prediction_values), 2)
+        model_inputs = calorie_model_inputs()
         entry = save_progress_entry(values)
+    except ModelUnavailableError as exc:
+        return jsonify({'success':False, 'error':str(exc)}), 503
     except ValueError as exc:
         return jsonify({"success": False, "error": str(exc)}), 400
     except Exception:
         LOGGER.exception("Progress entry could not be saved")
         return jsonify({"success": False, "error": "Progress entry could not be saved."}), 503
-    return jsonify({"success": True, "entry": entry}), 200
+    return jsonify({"success": True, "entry": entry, 'model_inputs':model_inputs}), 200
 
 
 @api.get("/foods")
 def foods():
     query = request.args.get("q", "").strip()
-    if len(query) < 2:
+    diet = request.args.get('diet_type')
+    if diet is not None and diet not in {'veg','non_veg'}:
+        return jsonify({'success':False, 'error':'diet_type must be veg or non_veg.'}), 400
+    if len(query) < 2 and diet is None:
         return jsonify({"success": True, "foods": []}), 200
     try:
-        matches = search_foods(query)
+        matches = search_foods(query, limit=10000 if diet else 25, diet_type=diet)
+        counts = food_catalog_counts()
     except NutritionDataUnavailableError as exc:
         return jsonify({"success": False, "error": str(exc)}), 503
     except Exception:
         LOGGER.exception("Local nutrition catalog could not be searched")
         return jsonify({"success": False, "error": "The food catalog could not be read."}), 503
-    return jsonify({"success": True, "foods": matches}), 200
+    return jsonify({"success": True, "foods": matches, 'counts':counts,
+                    'diet_type':diet, 'count':len(matches)}), 200
 
 
 @api.post("/food-entries")
@@ -238,12 +266,16 @@ def add_food_entry():
             {"success": False, "error": "Food logging is disabled. Enable SQLite or MySQL in .env."}
         ), 503
     values, errors = validate_food_entry_payload(request.get_json(silent=True))
-    if errors:
+    if errors or values is None:
         return jsonify({"success": False, "errors": errors}), 400
     try:
         estimate = estimate_food(int(values["fdc_id"]), float(values["amount_g"]))
+        selected_diet = values.get('diet_type')
+        if selected_diet is not None and selected_diet != estimate['diet_type']:
+            return jsonify({'success':False, 'error':'This food does not match the selected veg/non-veg category.'}), 400
         saved_values = {
             **values,
+            'diet_type':estimate['diet_type'],
             "food_description": estimate["description"],
             "calories_kcal": estimate["estimated_calories_kcal"],
             "protein_g": estimate["estimated_protein_g"],

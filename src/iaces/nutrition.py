@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from iaces.config import PROJECT_ROOT
+from iaces.food_diets import classify_foods
 
 
 TABLES = ("food.csv", "food_nutrient.csv", "food_portion.csv", "nutrient.csv")
@@ -104,6 +105,7 @@ def _load_food_catalog() -> dict[int, dict[str, Any]]:
                     {"description": description, "grams": grams}
                 )
 
+    classify_foods(directory, foods)
     return {
         fdc_id: food
         for fdc_id, food in foods.items()
@@ -112,18 +114,28 @@ def _load_food_catalog() -> dict[int, dict[str, Any]]:
     }
 
 
-def search_foods(query: str, limit: int = 25) -> list[dict[str, Any]]:
+def search_foods(query: str, limit: int = 25, diet_type: str | None = None) -> list[dict[str, Any]]:
     """Find foods by description; only foods with both kcal and protein are included."""
     normalized = query.strip().casefold()
-    if len(normalized) < 2:
+    if diet_type is not None and diet_type not in {'veg', 'non_veg'}:
+        raise ValueError('Choose veg or non_veg.')
+    if len(normalized) < 2 and diet_type is None:
         return []
     matches = [
         item
         for item in _load_food_catalog().values()
         if normalized in item["description"].casefold()
+        and (diet_type is None or item['diet_type'] == diet_type)
     ]
     matches.sort(key=lambda item: item["description"].casefold())
     return matches[:limit]
+
+
+def food_catalog_counts():
+    counts = {'veg':0, 'non_veg':0, 'unclassified':0}
+    for food in _load_food_catalog().values():
+        counts[food['diet_type']] += 1
+    return counts
 
 
 def estimate_food(fdc_id: int, grams: float) -> dict[str, Any]:

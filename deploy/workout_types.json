@@ -1,0 +1,105 @@
+{
+  "types": [
+    {
+      "value": "Cardio",
+      "named": true,
+      "sources": [
+        "gym_members_exercise_tracking.csv"
+      ]
+    },
+    {
+      "value": "HIIT",
+      "named": true,
+      "sources": [
+        "gym_members_exercise_tracking.csv"
+      ]
+    },
+    {
+      "value": "Strength",
+      "named": true,
+      "sources": [
+        "gym_members_exercise_tracking.csv"
+      ]
+    },
+    {
+      "value": "Yoga",
+      "named": true,
+      "sources": [
+        "gym_members_exercise_tracking.csv"
+      ]
+    },
+    {
+      "value": "Exercise 1",
+      "named": false,
+      "sources": [
+        "exercise_dataset.csv"
+      ]
+    },
+    {
+      "value": "Exercise 2",
+      "named": false,
+      "sources": [
+        "exercise_dataset.csv"
+      ]
+    },
+    {
+      "value": "Exercise 3",
+      "named": false,
+      "sources": [
+        "exercise_dataset.csv"
+      ]
+    },
+    {
+      "value": "Exercise 4",
+      "named": false,
+      "sources": [
+        "exercise_dataset.csv"
+      ]
+    },
+    {
+      "value": "Exercise 5",
+      "named": false,
+      "sources": [
+        "exercise_dataset.csv"
+      ]
+    },
+    {
+      "value": "Exercise 6",
+      "named": false,
+      "sources": [
+        "exercise_dataset.csv"
+      ]
+    },
+    {
+      "value": "Exercise 7",
+      "named": false,
+      "sources": [
+        "exercise_dataset.csv"
+      ]
+    },
+    {
+      "value": "Exercise 8",
+      "named": false,
+      "sources": [
+        "exercise_dataset.csv"
+      ]
+    },
+    {
+      "value": "Exercise 9",
+      "named": false,
+      "sources": [
+        "exercise_dataset.csv"
+      ]
+    },
+    {
+      "value": "Exercise 10",
+      "named": false,
+      "sources": [
+        "exercise_dataset.csv"
+      ]
+    }
+  ],
+  "count": 14,
+  "named_count": 4,
+  "coded_count": 10
+}
