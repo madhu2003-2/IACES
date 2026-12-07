@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import os
 import sqlite3
-from datetime import date, datetime
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Any
 
 import mysql.connector
+from mysql.connector import Error as mysql_connector_error
 from flask import g, has_request_context
 
 from iaces.config import DATABASE_BACKEND, DATABASE_ENABLED, DATABASE_PATH
@@ -120,7 +121,46 @@ def _connect_sqlite() -> sqlite3.Connection:
 
         """
     )
+    try:
+        _ensure_tracker_columns(connection)
+    except Exception:
+        connection.close()
+        raise
     return connection
+
+
+
+def _ensure_tracker_columns(connection, mysql=False):
+    """Add nullable fields to existing logs without inventing historic values."""
+    columns = {
+        'fitness_profiles': {'start_date':'DATE', 'end_date':'DATE'},
+        'goal_profile_log': {'start_date':'DATE', 'end_date':'DATE'},
+        'progress_entries': {'age':'INTEGER', 'gender':'VARCHAR(20)',
+                             'workout_type':'VARCHAR(100)', 'heart_rate_bpm':'REAL',
+                             'calorie_source':'VARCHAR(20)'},
+        'food_entries': {'diet_type':'VARCHAR(20)'},
+    }
+    cursor = connection.cursor()
+    try:
+        if not mysql:
+            cursor.execute('BEGIN IMMEDIATE')
+        for table, additions in columns.items():
+            cursor.execute(f'SHOW COLUMNS FROM {table}' if mysql else f'PRAGMA table_info({table})')
+            existing = {row[0] if mysql else row[1] for row in cursor.fetchall()}
+            for field, kind in additions.items():
+                if field not in existing:
+                    try:
+                        cursor.execute(f'ALTER TABLE {table} ADD COLUMN {field} {kind} NULL')
+                    except mysql_connector_error as exc:
+                        # Another MySQL worker may have just added this column.
+                        if not mysql or exc.errno != 1060:
+                            raise
+        connection.commit()
+    except Exception:
+        connection.rollback()
+        raise
+    finally:
+        cursor.close()
 
 
 def _connect():
@@ -129,7 +169,7 @@ def _connect():
     if DATABASE_BACKEND == "sqlite":
         return _connect_sqlite()
     if DATABASE_BACKEND == "mysql":
-        return mysql.connector.connect(
+        connection = mysql.connector.connect(
             host=os.getenv("DB_HOST", "127.0.0.1"),
             port=int(os.getenv("DB_PORT", "3306")),
             user=os.getenv("DB_USER", "fitpredict_user"),
@@ -137,6 +177,13 @@ def _connect():
             database=os.getenv("DB_NAME", "fitpredict_ai"),
             connection_timeout=4,
         )
+        try:
+            _ensure_mysql_goal_log(connection)
+            _ensure_tracker_columns(connection, mysql=True)
+        except Exception:
+            connection.close()
+            raise
+        return connection
 
     raise ValueError("DATABASE_BACKEND must be either 'sqlite' or 'mysql'.")
 
@@ -149,6 +196,7 @@ def _ensure_mysql_goal_log(connection) -> None:
     try:
         try:
             cursor.execute("SELECT goal_log_id FROM goal_profile_log LIMIT 0")
+            cursor.fetchall()
         except mysql.connector.Error as exc:
             if exc.errno != 1146:
                 raise
@@ -259,24 +307,28 @@ def get_workouts(user_name: str | None = None, limit: int = 200) -> list[dict[st
 
 
 def _ensure_user_id(cursor, user_name: str) -> int:
-    placeholder = "?" if DATABASE_BACKEND == "sqlite" else "%s"
+    if DATABASE_BACKEND == "mysql":
+        # The upsert locks this user's row until commit, including concurrent saves.
+        cursor.execute(
+            "INSERT INTO users (display_name) VALUES (%s) "
+            "ON DUPLICATE KEY UPDATE user_id = LAST_INSERT_ID(user_id)",
+            (user_name,),
+        )
+        return int(cursor.lastrowid)
     cursor.execute(
-        f"SELECT user_id FROM users WHERE display_name = {placeholder}",
+        "SELECT user_id FROM users WHERE display_name = ?",
         (user_name,),
     )
     row = cursor.fetchone()
     if row:
         return int(row[0])
 
-    if DATABASE_BACKEND == "sqlite":
-        cursor.execute(
-            "INSERT INTO users (display_name) VALUES (?) ON CONFLICT(display_name) DO NOTHING",
-            (user_name,),
-        )
-    else:
-        cursor.execute("INSERT IGNORE INTO users (display_name) VALUES (%s)", (user_name,))
     cursor.execute(
-        f"SELECT user_id FROM users WHERE display_name = {placeholder}",
+        "INSERT INTO users (display_name) VALUES (?) ON CONFLICT(display_name) DO NOTHING",
+        (user_name,),
+    )
+    cursor.execute(
+        "SELECT user_id FROM users WHERE display_name = ?",
         (user_name,),
     )
     row = cursor.fetchone()
@@ -296,47 +348,80 @@ def _serialize_database_row(row: Any) -> dict[str, Any]:
 
 
 def save_fitness_profile(values: dict[str, object]) -> dict[str, Any]:
-    """Create or update the local user's goal and baseline measurements."""
+    """Save one goal per name and India calendar day, updating repeat saves."""
     connection = _connect()
-    try:
-        _ensure_mysql_goal_log(connection)
-    except Exception:
-        connection.close()
-        raise
     cursor = connection.cursor()
     try:
-        user_name = str(values["user_name"])
+        if DATABASE_BACKEND == "sqlite":
+            cursor.execute("BEGIN IMMEDIATE")
+        user_name = str(values["user_name"]).strip()
         user_id = _ensure_user_id(cursor, user_name)
         columns = (
-            "goal", "gender", "age", "height_cm", "starting_weight_kg", "target_weight_kg"
+            "goal", "gender", "age", "height_cm", "starting_weight_kg", "target_weight_kg", "start_date", "end_date"
         )
         placeholder = "?" if DATABASE_BACKEND == "sqlite" else "%s"
         placeholders = ", ".join([placeholder] * len(columns))
         field_list = ", ".join(columns)
+        now = datetime.now(timezone(timedelta(hours=5, minutes=30))).replace(tzinfo=None, microsecond=0)
+        saved_at = now.isoformat(sep=" ")
+        goal_date = now.date().isoformat()
+        cursor.execute(f"SELECT display_name FROM users WHERE user_id = {placeholder}", (user_id,))
+        user_name = cursor.fetchall()[0][0]
+        cursor.execute(
+            f"SELECT goal_log_id, {field_list} FROM goal_profile_log "
+            f"WHERE user_id = {placeholder} AND DATE(saved_at) = {placeholder} "
+            "ORDER BY saved_at DESC, goal_log_id DESC",
+            (user_id, goal_date),
+        )
+        existing = cursor.fetchall()
+        action = "created"
+        if existing:
+            previous = _serialize_database_row(dict(zip(columns, existing[0][1:])))
+            action = "unchanged" if previous == {key: values[key] for key in columns} else "updated"
         update_list = ", ".join(f"{column} = excluded.{column}" for column in columns)
         if DATABASE_BACKEND == "sqlite":
             sql = (
                 f"INSERT INTO fitness_profiles (user_id, {field_list}, created_at, updated_at) "
-                f"VALUES (?, {placeholders}, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP) "
-                f"ON CONFLICT(user_id) DO UPDATE SET {update_list}, updated_at = CURRENT_TIMESTAMP"
+                f"VALUES (?, {placeholders}, ?, ?) "
+                f"ON CONFLICT(user_id) DO UPDATE SET {update_list}, updated_at = excluded.updated_at"
             )
         else:
             mysql_updates = ", ".join(f"{column} = VALUES({column})" for column in columns)
             sql = (
-                f"INSERT INTO fitness_profiles (user_id, {field_list}) "
-                f"VALUES (%s, {placeholders}) ON DUPLICATE KEY UPDATE "
-                f"{mysql_updates}, updated_at = CURRENT_TIMESTAMP"
+                f"INSERT INTO fitness_profiles (user_id, {field_list}, created_at, updated_at) "
+                f"VALUES (%s, {placeholders}, %s, %s) ON DUPLICATE KEY UPDATE "
+                f"{mysql_updates}, updated_at = VALUES(updated_at)"
             )
         cursor.execute(
             sql,
-            (user_id, *(values[column] for column in columns)),
+            (user_id, *(values[column] for column in columns), saved_at, saved_at),
         )
-        cursor.execute(
-            f"INSERT INTO goal_profile_log (user_id, {field_list}) VALUES ({placeholder}, {placeholders})",
-            (user_id, *(values[column] for column in columns)),
-        )
+        if existing:
+            goal_log_id = existing[0][0]
+            assignments = ", ".join(f"{column} = {placeholder}" for column in columns)
+            cursor.execute(
+                f"UPDATE goal_profile_log SET {assignments}, saved_at = {placeholder} "
+                f"WHERE goal_log_id = {placeholder}",
+                (*(values[column] for column in columns), saved_at, goal_log_id),
+            )
+            # Consolidate older same-day copies only after the replacement succeeds.
+            cursor.execute(
+                f"DELETE FROM goal_profile_log WHERE user_id = {placeholder} "
+                f"AND DATE(saved_at) = {placeholder} AND goal_log_id <> {placeholder}",
+                (user_id, goal_date, goal_log_id),
+            )
+        else:
+            cursor.execute(
+                f"INSERT INTO goal_profile_log (user_id, {field_list}, saved_at) "
+                f"VALUES ({placeholder}, {placeholders}, {placeholder})",
+                (user_id, *(values[column] for column in columns), saved_at),
+            )
         connection.commit()
-        return {**values, "profile_id": user_id}
+        return {**values, "user_name": user_name, "profile_id": user_id,
+                "goal_date": goal_date, "saved_at": saved_at, "save_action": action}
+    except Exception:
+        connection.rollback()
+        raise
     finally:
         cursor.close()
         connection.close()
@@ -353,8 +438,8 @@ def get_fitness_profile(user_name: str) -> dict[str, Any] | None:
     try:
         cursor.execute(
             """SELECT u.user_id AS profile_id, u.display_name AS user_name, fp.goal, fp.gender, fp.age,
-                      fp.height_cm, fp.starting_weight_kg, fp.target_weight_kg,
-                      fp.created_at, fp.updated_at
+                      fp.height_cm, fp.starting_weight_kg, fp.target_weight_kg, fp.start_date, fp.end_date,
+                      fp.created_at, fp.updated_at, DATE(fp.updated_at) AS goal_date
                FROM fitness_profiles AS fp
                JOIN users AS u ON u.user_id = fp.user_id
                WHERE u.display_name = """ + placeholder,
@@ -388,6 +473,7 @@ def save_progress_entry(values: dict[str, object]) -> dict[str, Any]:
         columns = (
             "entry_date", "weight_kg", "workout_duration_minutes", "calories_burned",
             "calories_consumed", "protein_grams", "pushups", "situps",
+            "age", "gender", "workout_type", "heart_rate_bpm", "calorie_source",
         )
         placeholders = ", ".join([placeholder] * len(columns))
         if DATABASE_BACKEND == "sqlite":
@@ -427,7 +513,7 @@ def get_progress_entries(user_name: str, limit: int = 730) -> list[dict[str, Any
         cursor.execute(
             """SELECT pe.entry_date, pe.weight_kg, pe.workout_duration_minutes,
                       pe.calories_burned, pe.calories_consumed, pe.protein_grams,
-                      pe.pushups, pe.situps, pe.created_at, pe.updated_at
+                      pe.pushups, pe.situps, pe.age, pe.gender, pe.workout_type, pe.heart_rate_bpm, pe.calorie_source, pe.created_at, pe.updated_at
                FROM progress_entries AS pe
                JOIN users AS u ON u.user_id = pe.user_id
                WHERE u.display_name = """ + placeholder + " ORDER BY pe.entry_date DESC LIMIT " + placeholder,
@@ -448,8 +534,8 @@ def save_food_entry(values: dict[str, object]) -> dict[str, Any]:
         placeholder = "?" if DATABASE_BACKEND == "sqlite" else "%s"
         cursor.execute(
             "INSERT INTO food_entries "
-            "(user_id, entry_date, fdc_id, food_description, amount_g, calories_kcal, protein_g) "
-            f"VALUES ({', '.join([placeholder] * 7)})",
+            "(user_id, entry_date, fdc_id, food_description, amount_g, calories_kcal, protein_g, diet_type) "
+            f"VALUES ({', '.join([placeholder] * 8)})",
             (
                 user_id,
                 values["entry_date"],
@@ -458,6 +544,7 @@ def save_food_entry(values: dict[str, object]) -> dict[str, Any]:
                 values["amount_g"],
                 values["calories_kcal"],
                 values["protein_g"],
+                values.get("diet_type"),
             ),
         )
         connection.commit()
@@ -479,7 +566,7 @@ def get_food_entries(user_name: str, entry_date: str) -> list[dict[str, Any]]:
     try:
         cursor.execute(
             "SELECT fe.entry_id, fe.entry_date, fe.fdc_id, fe.food_description, "
-            "fe.amount_g, fe.calories_kcal, fe.protein_g, fe.created_at "
+            "fe.amount_g, fe.calories_kcal, fe.protein_g, fe.diet_type, fe.created_at "
             "FROM food_entries AS fe JOIN users AS u ON u.user_id = fe.user_id "
             f"WHERE u.display_name = {placeholder} AND fe.entry_date = {placeholder} "
             "ORDER BY fe.entry_id DESC",
@@ -531,16 +618,17 @@ def get_linked_history(user_name: str | None = None) -> dict[str, list[dict[str,
     queries = {
         "goals": """SELECT gl.goal_log_id, u.user_id AS profile_id, u.display_name AS user_name,
                     gl.goal, gl.gender, gl.age, gl.height_cm, gl.starting_weight_kg,
-                    gl.target_weight_kg, gl.saved_at
+                    gl.target_weight_kg, gl.start_date, gl.end_date, gl.saved_at, DATE(gl.saved_at) AS goal_date
                     FROM goal_profile_log gl JOIN users u ON u.user_id = gl.user_id""",
         "checkins": """SELECT pe.entry_id, u.user_id AS profile_id, u.display_name AS user_name,
                        pe.entry_date, pe.weight_kg, pe.workout_duration_minutes, pe.calories_burned,
                        pe.calories_consumed, pe.protein_grams, pe.pushups, pe.situps,
+                       pe.age, pe.gender, pe.workout_type, pe.heart_rate_bpm, pe.calorie_source,
                        pe.created_at, pe.updated_at
                        FROM progress_entries pe JOIN users u ON u.user_id = pe.user_id""",
         "foods": """SELECT fe.entry_id, u.user_id AS profile_id, u.display_name AS user_name,
                     fe.entry_date, fe.fdc_id, fe.food_description, fe.amount_g, fe.calories_kcal,
-                    fe.protein_g, fe.created_at
+                    fe.protein_g, fe.diet_type, fe.created_at
                     FROM food_entries fe JOIN users u ON u.user_id = fe.user_id""",
         "workouts": """SELECT ws.workout_id, u.user_id AS profile_id, u.display_name AS user_name,
                        ws.age, ws.gender, ws.weight_kg, ws.duration_minutes, ws.heart_rate_bpm,
@@ -554,6 +642,11 @@ def get_linked_history(user_name: str | None = None) -> dict[str, list[dict[str,
         for key, query in queries.items():
             cursor.execute(query + filters + " ORDER BY " + order[key], params)
             result[key] = [_serialize_database_row(row) for row in cursor.fetchall()]
+        # Older versions logged every click. Show the latest goal for each day.
+        daily_goals = {}
+        for goal in result["goals"]:
+            daily_goals.setdefault((goal["profile_id"], goal["goal_date"]), goal)
+        result["goals"] = list(daily_goals.values())
         return result
     finally:
         cursor.close()
