@@ -19,7 +19,7 @@ def create_app() -> Flask:
 def main() -> None:
     app = create_app()
     host = os.getenv("FLASK_HOST", "127.0.0.1")
-    port = int(os.getenv("FLASK_PORT", "5000"))
+    port = int(os.getenv("FLASK_PORT", "5001"))
     debug = os.getenv("FLASK_DEBUG", "false").strip().lower() in {"1", "true", "yes"}
     app.run(host=host, port=port, debug=debug)
 
