@@ -116,9 +116,7 @@ class AccountChecks(TestCase):
         replacement = self.register("alex")
         self.assertEqual(self.client.get("/account/export", headers=replacement).json["goals"], [])
 
-    def test_dashboard_sign_in_and_sign_out(self):
-        self.register("alex")
-
+    def test_dashboard_create_account_sign_in_and_sign_out(self):
         def bridge(method, url, **kwargs):
             response = self.client.open(urlsplit(url).path, method=method, headers=kwargs.get("headers"),
                                         query_string=kwargs.get("params"), json=kwargs.get("json"))
@@ -132,6 +130,25 @@ class AccountChecks(TestCase):
             app = AppTest.from_file(str(tracker.APP), default_timeout=45).run()
             self.assertFalse(app.exception)
             self.assertFalse(app.tabs)
+
+            app.session_state["account_action"] = "Create account"
+            app.run()
+            self.assertFalse(any(item.label == "Sign in" for item in app.button))
+            next(item for item in app.text_input if item.label == "Username").set_value("alex")
+            next(item for item in app.text_input if item.label == "Password").set_value("short")
+            next(item for item in app.button if item.label == "Create account").click().run()
+            self.assertEqual(app.error[0].value, "Use a password of 12–128 characters.")
+
+            next(item for item in app.text_input if item.label == "Username").set_value("alex")
+            next(item for item in app.text_input if item.label == "Password").set_value(PASSWORD)
+            next(item for item in app.button if item.label == "Create account").click().run()
+            self.assertFalse(app.exception)
+            self.assertFalse(app.error)
+            self.assertTrue(app.tabs)
+
+            next(item for item in app.button if item.label == "Sign out").click().run()
+            self.assertFalse(app.tabs)
+            self.assertFalse(any(item.label == "Create account" for item in app.button))
             next(item for item in app.text_input if item.label == "Username").set_value("alex")
             next(item for item in app.text_input if item.label == "Password").set_value(PASSWORD)
             next(item for item in app.button if item.label == "Sign in").click().run()

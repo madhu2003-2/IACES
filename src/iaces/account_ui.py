@@ -28,21 +28,36 @@ def render_account(base):
         _clear_session()
         st.rerun()
     if not session:
-        with st.form("account_login", clear_on_submit=True):
-            st.subheader("Private history")
-            username = st.text_input("Username", max_chars=40)
-            password = st.text_input("Password", type="password", max_chars=128)
-            left, right = st.columns(2)
-            sign_in = left.form_submit_button("Sign in", type="primary")
-            register = right.form_submit_button("Create account")
-        if sign_in or register:
-            path = "/account/register" if register else "/account/login"
+        st.subheader("Private history")
+        action = st.segmented_control(
+            "Account action", ("Sign in", "Create account"), default="Sign in",
+            required=True, label_visibility="collapsed", key="account_action",
+        )
+        creating = action == "Create account"
+        if creating:
+            st.caption(
+                "Choose a username of 3–40 characters. Start with a letter or digit. "
+                "You can also use dots, hyphens, or underscores. "
+                "Your password must be 12–128 characters."
+            )
+        else:
+            st.caption("Use your FitPredict username. First visit? Select **Create account** above.")
+
+        with st.form("account_register" if creating else "account_login", clear_on_submit=True):
+            username = st.text_input("Username", max_chars=40, autocomplete="username")
+            password = st.text_input(
+                "Password", type="password", max_chars=128,
+                autocomplete="new-password" if creating else "current-password",
+            )
+            submit = st.form_submit_button(action, type="primary")
+        if submit:
+            path = "/account/register" if creating else "/account/login"
             _, result = _send(base, path, method="POST", json={"username": username, "password": password})
             if result.get("success"):
                 _clear_session()
                 st.session_state["_account_session"] = {"token": result["token"], "base": base}
                 st.rerun()
-            st.error(result.get("error", "Sign-in failed."))
+            st.error(result.get("error", f"{action} failed. Try again."))
         return None
 
     headers = {"Authorization": f"Bearer {session['token']}"}
