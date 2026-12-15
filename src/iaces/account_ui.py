@@ -46,6 +46,9 @@ def render_account(base, *, session_root=""):
 
     if not session:
         st.subheader("Private history")
+        if registered_username := st.session_state.pop("_registered_username", None):
+            st.session_state["account_login_username"] = registered_username
+            st.success("Account created successfully. Sign in to open your account.")
         if session_root:
             if st.button("Continue as guest"):
                 directory = new_browser_history(session_root)
@@ -68,7 +71,10 @@ def render_account(base, *, session_root=""):
             st.caption("Use your FitPredict username. First visit? Select **Create account** above.")
 
         with st.form("account_register" if creating else "account_login", clear_on_submit=True):
-            username = st.text_input("Username", max_chars=40, autocomplete="username")
+            username = st.text_input(
+                "Username", max_chars=40, autocomplete="username",
+                key="account_register_username" if creating else "account_login_username",
+            )
             password = st.text_input(
                 "Password", type="password", max_chars=MAX_PASSWORD_LENGTH,
                 autocomplete="new-password" if creating else "current-password",
@@ -79,7 +85,10 @@ def render_account(base, *, session_root=""):
             _, result = _send(base, path, method="POST", json={"username": username, "password": password})
             if result.get("success"):
                 _clear_session()
-                st.session_state["_account_session"] = {"token": result["token"], "base": base}
+                if creating:
+                    st.session_state["_registered_username"] = result["username"]
+                else:
+                    st.session_state["_account_session"] = {"token": result["token"], "base": base}
                 st.rerun()
             st.error(result.get("error", f"{action} failed. Try again."))
         return None

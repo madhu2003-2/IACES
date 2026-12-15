@@ -103,7 +103,7 @@ def _credentials():
     )
 
 
-def _issue_session(connection, user_id, username, status=200):
+def _issue_session(connection, user_id, username):
     token = token_urlsafe(32)
     now = int(time())
     connection.execute("DELETE FROM account_sessions WHERE expires_at <= ?", (now,))
@@ -111,7 +111,7 @@ def _issue_session(connection, user_id, username, status=200):
         "INSERT INTO account_sessions (token_hash, user_id, expires_at) VALUES (?, ?, ?)",
         (sha256(token.encode()).hexdigest(), user_id, now + SESSION_SECONDS),
     )
-    return jsonify(success=True, username=username, token=token), status
+    return jsonify(success=True, username=username, token=token)
 
 
 def _allow_attempt(bucket, limit, seconds):
@@ -147,7 +147,7 @@ def register():
             "INSERT INTO accounts (user_id, username, password_hash) VALUES (?, ?, ?)",
             (user_id, username, password_hash),
         )
-        return _issue_session(connection, user_id, username, 201)
+    return jsonify(success=True, username=username), 201
 
 
 @accounts.post("/account/login")

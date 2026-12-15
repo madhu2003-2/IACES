@@ -26,16 +26,20 @@ class AccountChecks(TestCase):
         self.enterContext(patch("iaces.api.app.DATABASE_BACKEND", "sqlite"))
         self.client = create_app().test_client()
 
-    def register(self, username):
-        result = self.client.post("/account/register", json={"username": username, "password": PASSWORD})
-        self.assertEqual(result.status_code, 201, result.json)
-        return {"Authorization": f"Bearer {result.json['token']}"}
+    def register_and_sign_in(self, username):
+        credentials = {"username": username, "password": PASSWORD}
+        registration = self.client.post("/account/register", json=credentials)
+        self.assertEqual(registration.status_code, 201)
+        self.assertEqual(registration.json, {"success": True, "username": username})
+        login = self.client.post("/account/login", json=credentials)
+        self.assertEqual(login.status_code, 200, login.json)
+        return {"Authorization": f"Bearer {login.json['token']}"}
 
     def test_private_history_and_export_are_bound_to_the_account(self):
         self.assertEqual(self.client.get("/history?user_name=alex").status_code, 401)
         self.assertEqual(self.client.post("/progress", json=tracker.CHECKIN).status_code, 401)
-        alex = self.register("alex")
-        sam = self.register("sam")
+        alex = self.register_and_sign_in("alex")
+        sam = self.register_and_sign_in("sam")
         goal = self.client.put("/fitness-profile", json=tracker.GOAL | {"user_name": "sam"}, headers=alex)
         self.assertEqual(goal.status_code, 200, goal.json)
         self.assertEqual(goal.json["profile"]["user_name"], "alex")
@@ -64,8 +68,8 @@ class AccountChecks(TestCase):
         self.assertEqual(restarted.get("/account/export", headers=sam).json["foods"], [])
 
     def test_logout_and_password_confirmed_delete(self):
-        alex = self.register("alex")
-        sam = self.register("sam")
+        alex = self.register_and_sign_in("alex")
+        sam = self.register_and_sign_in("sam")
         self.assertEqual(self.client.put("/fitness-profile", json=tracker.GOAL, headers=sam).status_code, 200)
         self.assertEqual(self.client.put("/fitness-profile", json=tracker.GOAL, headers=alex).status_code, 200)
         self.assertEqual(self.client.post("/account/logout", headers=alex).status_code, 200)
@@ -114,7 +118,7 @@ class AccountChecks(TestCase):
             for table in ('workout_plans', 'strength_entries', 'saved_meals', 'logged_workouts', 'body_fat_entries'):
                 self.assertEqual(connection.execute(f'SELECT COUNT(*) FROM {table}').fetchone()[0], 0)
             self.assertEqual(connection.execute("SELECT COUNT(*) FROM fitness_profiles").fetchone()[0], 1)
-        replacement = self.register("alex")
+        replacement = self.register_and_sign_in("alex")
         self.assertEqual(self.client.get("/account/export", headers=replacement).json["goals"], [])
 
     def mock_dashboard_requests(self):
@@ -139,7 +143,7 @@ class AccountChecks(TestCase):
             new_browser_history(str(root)) as second,
         ):
             self.client = create_app().test_client()
-            account = self.register("alex")
+            account = self.register_and_sign_in("alex")
             guest = {SESSION_HEADER: Path(first).name}
             other_guest = {SESSION_HEADER: Path(second).name}
             name = {"user_name": "alex"}
@@ -187,8 +191,7 @@ class AccountChecks(TestCase):
             self.assertFalse(app.exception)
             self.assertFalse(app.tabs)
 
-            app.session_state["account_action"] = "Create account"
-            app.run()
+            app.segmented_control(key="account_action").set_value("Create account").run()
             self.assertFalse(any(item.label == "Sign in" for item in app.button))
             next(item for item in app.text_input if item.label == "Username").set_value("alex")
             next(item for item in app.text_input if item.label == "Password").set_value("four")
@@ -200,12 +203,16 @@ class AccountChecks(TestCase):
             next(item for item in app.button if item.label == "Create account").click().run()
             self.assertFalse(app.exception)
             self.assertFalse(app.error)
-            self.assertTrue(app.tabs)
-
-            next(item for item in app.button if item.label == "Sign out").click().run()
             self.assertFalse(app.tabs)
+            self.assertFalse(app.warning)
+            self.assertNotIn("_account_session", app.session_state)
+            self.assertEqual(app.success[0].value, "Account created successfully. Sign in to open your account.")
             self.assertFalse(any(item.label == "Create account" for item in app.button))
-            next(item for item in app.text_input if item.label == "Username").set_value("alex")
+            self.assertEqual(next(item for item in app.text_input if item.label == "Username").value, "alex")
+            self.assertEqual(next(item for item in app.text_input if item.label == "Password").value, "")
+            with closing(database._connect_sqlite(Path(os.environ["IACES_ACCOUNT_DATABASE"]))) as connection:
+                self.assertEqual(connection.execute("SELECT COUNT(*) FROM account_sessions").fetchone()[0], 0)
+
             next(item for item in app.text_input if item.label == "Password").set_value("short")
             next(item for item in app.button if item.label == "Sign in").click().run()
             self.assertFalse(app.exception)

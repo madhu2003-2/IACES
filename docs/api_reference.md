@@ -4,7 +4,7 @@ The default URL for local development is `http://127.0.0.1:5001`.
 
 ## Private accounts
 
-Set `IACES_ACCOUNT_DATABASE` to a separate SQLite file to enable account mode. `POST /account/register` and `POST /account/login` accept `username` and `password` and return a bearer token. Passwords must contain 5–128 characters at registration. Login attempts are rate limited. The token expires after seven days and should be kept outside logs and URLs.
+Set `IACES_ACCOUNT_DATABASE` to a separate SQLite file to enable account mode. `POST /account/register` accepts `username` and `password` and returns HTTP 201 with the username. Passwords must contain 5–128 characters at registration. To obtain a bearer token, sign in separately with the same credentials at `POST /account/login`. Login attempts are rate limited. The token expires after seven days and should be kept outside logs and URLs.
 
 Send `Authorization: Bearer <token>` to the API in account mode. Health, registration, and login are public. The server derives tracker ownership from the authenticated account. The `user_name` fields in tracker examples apply to local nickname mode and can be omitted when signed in.
 
