@@ -1,0 +1,143 @@
+"""Exercise account isolation and lifecycle against a temporary SQLite database."""
+
+from contextlib import closing
+from pathlib import Path
+import os
+from unittest import TestCase
+from unittest.mock import patch
+from urllib.parse import urlsplit
+
+import requests
+from streamlit.testing.v1 import AppTest
+
+from iaces.api.app import create_app
+from iaces import database
+import test_tracker_workflow as tracker
+
+PASSWORD = "test-only passphrase"
+
+
+class AccountChecks(TestCase):
+    def setUp(self):
+        tracker.TrackerChecks.setUp(self)
+        path = Path(self.folder.name) / "accounts.sqlite3"
+        self.enterContext(patch.dict(os.environ, {"IACES_ACCOUNT_DATABASE": str(path)}))
+        self.enterContext(patch("iaces.api.app.DATABASE_BACKEND", "sqlite"))
+        self.client = create_app().test_client()
+
+    def register(self, username):
+        result = self.client.post("/account/register", json={"username": username, "password": PASSWORD})
+        self.assertEqual(result.status_code, 201, result.json)
+        return {"Authorization": f"Bearer {result.json['token']}"}
+
+    def test_private_history_and_export_are_bound_to_the_account(self):
+        self.assertEqual(self.client.get("/history?user_name=alex").status_code, 401)
+        self.assertEqual(self.client.post("/progress", json=tracker.CHECKIN).status_code, 401)
+        alex = self.register("alex")
+        sam = self.register("sam")
+        goal = self.client.put("/fitness-profile", json=tracker.GOAL | {"user_name": "sam"}, headers=alex)
+        self.assertEqual(goal.status_code, 200, goal.json)
+        self.assertEqual(goal.json["profile"]["user_name"], "alex")
+        saved = self.client.post("/progress", json=tracker.CHECKIN | {"user_name": "sam"}, headers=alex)
+        self.assertEqual(saved.status_code, 200, saved.json)
+        self.assertEqual(saved.json["entry"]["user_name"], "alex")
+        self.assertIsNone(self.client.get("/fitness-profile?user_name=alex", headers=sam).json["profile"])
+        self.assertEqual(self.client.get("/history?user_name=alex", headers=sam).json["checkins"], [])
+        weekly = f"/weekly-progress?end_date={tracker.DAY}"
+        self.assertEqual(self.client.get(weekly, headers=sam).json["summary"]["checkin_days"], 0)
+        self.assertEqual(self.client.get(weekly, headers=alex).json["summary"]["checkin_days"], 1)
+
+        food = self.client.post("/food-entries", headers=alex, json={
+            "entry_date": tracker.DAY, "fdc_id": 1, "amount_g": 100, "diet_type": "veg",
+        })
+        self.assertEqual(food.status_code, 201, food.json)
+        restarted = create_app().test_client()
+        report = restarted.get("/account/export?user_name=sam", headers=alex)
+        self.assertEqual(report.status_code, 200, report.json)
+        self.assertEqual(report.headers["Cache-Control"], "no-store")
+        self.assertEqual(report.json["username"], "alex")
+        self.assertEqual(len(report.json["goals"]), 1)
+        self.assertEqual(len(report.json["foods"]), 1)
+        self.assertEqual(report.json["checkins"][0]["user_name"], "alex")
+        self.assertNotIn("password_hash", report.get_data(as_text=True))
+        self.assertEqual(restarted.get("/account/export", headers=sam).json["foods"], [])
+
+    def test_logout_and_password_confirmed_delete(self):
+        alex = self.register("alex")
+        sam = self.register("sam")
+        self.assertEqual(self.client.put("/fitness-profile", json=tracker.GOAL, headers=sam).status_code, 200)
+        self.assertEqual(self.client.put("/fitness-profile", json=tracker.GOAL, headers=alex).status_code, 200)
+        self.assertEqual(self.client.post("/account/logout", headers=alex).status_code, 200)
+        self.assertEqual(self.client.get("/account", headers=alex).status_code, 401)
+        result = self.client.post("/account/login", json={"username": "Alex", "password": PASSWORD})
+        self.assertEqual(result.status_code, 200, result.json)
+        headers = {"Authorization": f"Bearer {result.json['token']}"}
+        other_session = self.client.post("/account/login", json={"username": "alex", "password": PASSWORD})
+        self.assertEqual(other_session.status_code, 200, other_session.json)
+        other_headers = {"Authorization": f"Bearer {other_session.json['token']}"}
+        account_db = Path(os.environ["IACES_ACCOUNT_DATABASE"])
+        response = self.client.delete("/account", json={"password": "wrong"}, headers=headers)
+        self.assertEqual(response.status_code, 403)
+        self.assertIsNotNone(self.client.get("/account/export", headers=headers).json["profile"])
+
+        workout = dict(age=25, gender="female", weight=70, duration=45, heart_rate=130)
+        self.assertTrue(self.client.post("/calories", json=workout, headers=headers).json["history_saved"])
+        self.assertEqual(self.client.post("/progress", json=tracker.CHECKIN, headers=headers).status_code, 200)
+        food = {"entry_date": tracker.DAY, "fdc_id": 1, "amount_g": 100, "diet_type": "veg"}
+        self.assertEqual(self.client.post("/food-entries", json=food, headers=headers).status_code, 201)
+        plan = dict(entry_date=tracker.DAY, workout_type='Running', planned_minutes=30)
+        self.assertEqual(self.client.post('/workout-plans', json=plan, headers=headers).status_code, 201)
+        strength = dict(entry_date=tracker.DAY, exercise='Squat', set_count=3, reps_per_set=8, load_kg=40)
+        self.assertEqual(self.client.post('/strength-entries', json=strength, headers=headers).status_code, 201)
+        food_id = self.client.get('/food-entries', query_string={'entry_date': tracker.DAY}, headers=headers).json['entries'][0]['entry_id']
+        meal = dict(meal_name='Breakfast', food_entry_ids=[food_id])
+        self.assertEqual(self.client.post('/saved-meals', json=meal, headers=headers).status_code, 201)
+        logged = dict(date=tracker.DAY, activity='Running', duration_minutes=30, distance_km=5)
+        self.assertEqual(self.client.post('/logged-workouts', json=logged, headers=headers).status_code, 201)
+        fat = dict(entry_date=tracker.DAY, method='bmi', sex='male', age=30, height_cm=175, weight_kg=75, user_name='sam')
+        self.assertEqual(self.client.post('/body-fat-entries', json=fat, headers=headers).status_code, 200)
+        self.assertEqual(self.client.get('/body-fat-entries', headers=sam).json['entries'], [])
+        export = self.client.get('/account/export', headers=headers).json
+        for collection in ('workout_plans', 'strength_entries', 'saved_meals', 'logged_workouts', 'body_fat_entries'):
+            self.assertEqual(len(export[collection]), 1)
+            self.assertEqual(self.client.get('/account/export', headers=sam).json[collection], [])
+        response = self.client.delete("/account", json={"password": PASSWORD}, headers=headers)
+        self.assertEqual(response.status_code, 200, response.json)
+        self.assertEqual(self.client.get("/account", headers=headers).status_code, 401)
+        self.assertEqual(self.client.get("/account", headers=other_headers).status_code, 401)
+        self.assertIsNotNone(self.client.get("/account/export", headers=sam).json["profile"])
+        with closing(database._connect_sqlite(account_db)) as connection:
+            self.assertEqual(connection.execute("SELECT COUNT(*) FROM workout_sessions").fetchone()[0], 0)
+            self.assertEqual(connection.execute("SELECT COUNT(*) FROM progress_entries").fetchone()[0], 0)
+            self.assertEqual(connection.execute("SELECT COUNT(*) FROM food_entries").fetchone()[0], 0)
+            for table in ('workout_plans', 'strength_entries', 'saved_meals', 'logged_workouts', 'body_fat_entries'):
+                self.assertEqual(connection.execute(f'SELECT COUNT(*) FROM {table}').fetchone()[0], 0)
+            self.assertEqual(connection.execute("SELECT COUNT(*) FROM fitness_profiles").fetchone()[0], 1)
+        replacement = self.register("alex")
+        self.assertEqual(self.client.get("/account/export", headers=replacement).json["goals"], [])
+
+    def test_dashboard_sign_in_and_sign_out(self):
+        self.register("alex")
+
+        def bridge(method, url, **kwargs):
+            response = self.client.open(urlsplit(url).path, method=method, headers=kwargs.get("headers"),
+                                        query_string=kwargs.get("params"), json=kwargs.get("json"))
+            result = requests.Response()
+            result.status_code = response.status_code
+            result._content = response.data
+            result.headers["Content-Type"] = response.content_type
+            return result
+
+        with patch("requests.request", side_effect=bridge):
+            app = AppTest.from_file(str(tracker.APP), default_timeout=45).run()
+            self.assertFalse(app.exception)
+            self.assertFalse(app.tabs)
+            next(item for item in app.text_input if item.label == "Username").set_value("alex")
+            next(item for item in app.text_input if item.label == "Password").set_value(PASSWORD)
+            next(item for item in app.button if item.label == "Sign in").click().run()
+            self.assertFalse(app.exception)
+            self.assertFalse(app.error)
+            self.assertTrue(app.tabs)
+            next(item for item in app.button if item.label == "Sign out").click().run()
+            self.assertFalse(app.exception)
+            self.assertFalse(app.tabs)

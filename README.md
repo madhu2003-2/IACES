@@ -2,7 +2,7 @@
 
 FitPredict AI is an end-to-end machine-learning application for workout calorie estimation and fitness progress tracking. A Streamlit dashboard sends validated requests to a Flask API, which calls a saved Scikit-learn pipeline. SQLite or MySQL stores workout history, goal profiles, dated progress entries, and food logs. The app also exposes model evaluation metrics and global feature importance for transparency.
 
-The workout model was trained on three CSVs with 19,837 sessions. It estimates 8.44 kcal per minute of workout duration. The duration-only model had the lowest average error when each dataset counted equally in model selection. Users with the same workout duration receive the same estimate. Errors vary substantially by dataset.
+Adult Daily check-in estimates workout calories using activity type, body weight, average workout heart rate, duration, and age. The standalone `/calories` endpoint serves the experimental model trained on three CSVs with 19,837 sessions. The bundled artifact estimates about 8.44 kcal per minute, and its measured errors vary substantially by dataset. [Read both methods in the model card](docs/model_card.md).
 
 ## Deploy the portfolio demo on Render
 
@@ -10,13 +10,26 @@ The workout model was trained on three CSVs with 19,837 sessions. It estimates 8
 2. Choose your workspace. If prompted, connect GitHub and select `madhu2003-2/IACES`, branch `main`. Use the root `render.yaml` and give the Blueprint a name such as `iaces`.
 3. Review the single **Free** web service, `iaces-fitpredict`, and click **Deploy Blueprint**. The configuration supplies the Python version and build and start commands.
 4. Open the service, wait for **Live**, and click the displayed `onrender.com` URL. This is the link to share. If a build fails, open the deploy log to see the first error.
-5. In **Goal**, save a goal with a nickname and dates. Open **Daily check-in**, select a dataset workout type, leave the duration at **45 minutes**, and click **Save and estimate calories**. The bundled model should return **379.88 kcal**. Try **Food log**, then **Analytics** and **Workout history** to view the saved entries.
+5. In **Goal**, save a goal with a nickname and dates. Open **Daily check-in**, select a workout type, enter weight, duration and average heart rate, and click **Save and estimate calories**. For example, Cardio at age 25, 70 kg, 130 bpm and 45 minutes yields 328.08 kcal. Try **Food log**, then **Analytics** and **Workout history** to view the saved entries.
 
 The public URL serves Streamlit. Flask runs privately inside the same service. Each browser session gets a separate temporary SQLite database. Download your progress CSV before closing or refreshing the tab. The local two-window workflow below continues to support persistent SQLite or MySQL history.
 
 The build installs dependencies from `uv.lock` and downloads five verified nutrition and ingredient tables from the [USDA FNDDS October 2024 release](https://fdc.nal.usda.gov/download-datasets/). The 739-byte fitted workout model and its evaluation metadata ship in `deploy/`; the training datasets, personal logs and Windows virtual environment stay local. The experimental fitness assessment endpoint is part of the local API.
 
 Free services can sleep after 15 minutes of inactivity. A later visit can take about a minute to wake the app. [Render free-service details](https://render.com/docs/free)
+
+### Enable private accounts
+
+Set these values in the local `.env`, then restart Flask and Streamlit. Create an account from the dashboard. The account database stores each person's goal, check-ins, workouts, and food log across sessions. Use the account menu to download your history as JSON or delete your account and its saved records.
+
+```dotenv
+DATABASE_BACKEND=sqlite
+IACES_ACCOUNT_DATABASE=database/accounts.sqlite3
+```
+
+Private mode starts with a separate SQLite file. Existing local history remains available in the original database by clearing `IACES_ACCOUNT_DATABASE`. Chat remains scoped to the current browser session.
+
+For hosted accounts, set `IACES_ACCOUNT_DATABASE` to an absolute path on a persistent volume and run a single service instance. On Render, choose a paid web service with a [persistent disk](https://render.com/docs/disks). The free Blueprint serves the temporary session demo. Account deletion removes records from the active database. Existing backups follow the operator's retention policy.
 
 ## Running a fresh clone
 
@@ -86,14 +99,18 @@ The artifact is saved to `models/fndds_nutrition_estimator.joblib`; evaluation a
 
 Each workout CSV was held out in turn. The training procedure selected its model using only the other files. MAE is the average absolute difference between an estimate and the recorded calorie value. Lower is better.
 
-| Held-out sessions | New selection procedure MAE | Fixed duration-only model MAE |
+| Held-out sessions | Model-selection procedure MAE | Fixed duration-only model MAE | Random forest MAE |
 |---|---:|---:|---:|
-| All 19,837 sessions | 83.07 kcal | 89.56 kcal |
-| 15,000 short workouts | 36.26 kcal | 55.05 kcal |
-| 3,864 exercise records |  182.74 kcal | 143.11 kcal |
-| 973 gym sessions | 408.91 kcal | 408.91 kcal |
+| All 19,837 sessions | 83.07 kcal | 89.56 kcal | 236.99 kcal |
+| 15,000 short workouts | 36.26 kcal | 55.05 kcal | 218.99 kcal |
+| 3,864 exercise records | 182.74 kcal | 143.11 kcal | 216.33 kcal |
+| 973 gym sessions | 408.91 kcal | 408.91 kcal | 596.47 kcal |
 
-The selection procedure reduced pooled MAE by 64.9%. The final fit selected the duration-only model. Its error averaged over the three files with equal weight was 202.35 kcal. The large gym-session error and unverified label definitions limit individual use. These are development benchmarks on the same three files used to improve the project. See [the model card](docs/model_card.md) for the baselines and limitations.
+The model-selection procedure reduced pooled MAE by 64.9% compared with the random forest and by 7.2% compared with the fixed duration-only model. The bundled model uses duration alone. Its fixed-model benchmark had 89.56 kcal pooled MAE and 202.35 kcal MAE when each dataset received equal weight. The large gym-session error and unverified label definitions limit individual use. These are development benchmarks on the same three files used to improve the project. See [the model card](docs/model_card.md) for the evaluation protocol and limitations.
+
+The bundled model was also evaluated on 150 exercise bouts with indirect calorimetry from the University of Bath. Mean absolute error was 24.15 kcal per bout. The [independent benchmark](docs/independent_benchmark.md) includes the activity and duration results and the command to reproduce them.
+
+Running and Cycling in Daily check-in use an adult calibration fitted to WEEE oxygen-consumption data. Its participant-held-out mean absolute error was 7.78 kcal across 47 short segments, compared with 13.08 for generic Cardio and 18.52 for the bundled duration-only model. Find the comparison in **Analytics → Running and cycling benchmark** or view the [WEEE method and results](docs/weee_benchmark.md).
 
 ## 1. Install dependencies
 
@@ -139,6 +156,16 @@ uv run python -m iaces.ml.evaluate_model --predictions .\reports\model_holdout_p
 This reports MAE, MSE, RMSE, and R² overall and by held-out dataset into `reports/model_metrics.json`, `reports/model_comparison.csv`, and `reports/model_source_comparison.csv`. These are measured results from your run; do not replace them with example numbers.
 
 ## 5. Start the API and dashboard
+
+From the project folder, run one command in PowerShell.
+
+```powershell
+uv run --locked python -m iaces.launch
+```
+
+The launcher selects free localhost ports for Flask and Streamlit, connects the dashboard to that Flask instance, and uses your existing database settings. Streamlit prints the dashboard URL and opens it in your browser unless headless mode is enabled. Keep this terminal open while you use the app. Press **Ctrl+C** there to stop both servers.
+
+### Run the servers separately
 
 Use two PowerShell windows, both in the cloned project folder. `uv run` selects the project environment.
 
@@ -186,7 +213,7 @@ Restart the Flask API. The SQLite file and tables are created automatically when
 
 Workout history shows separate goal profile, daily check-in, food, and workout prediction logs. Named entries use the same profile ID; unnamed workout predictions have no profile ID. Saving a goal adds a snapshot to the goal log. Existing profiles receive one initial snapshot when the updated app first connects to the database. Previous overwritten goal versions cannot be recovered. Check-ins and foods are linked to the profile, not to a particular version of a goal; manually entered nutrition and food-log estimates remain separate.
 
-For MySQL, the goal save and linked history features create and backfill `goal_profile_log` if needed. The database account needs permission to create the table on first use, or an administrator can apply the updated `database/schema.sql` first. SQLite creates it automatically.
+For MySQL, FitPredict creates the tracker tables on first use when the database account can create tables. An administrator can also apply the updated `database/schema.sql`. SQLite creates the tables automatically.
 
 MySQL remains supported. Set `DATABASE_BACKEND=mysql`, configure `DB_HOST`, `DB_PORT`, `DB_USER`, `DB_PASSWORD`, and `DB_NAME`, then run `database/schema.sql` in MySQL Workbench or the MySQL command line before restarting Flask.
 
@@ -194,17 +221,34 @@ Never commit `.env`, a real database password, or the local SQLite history file.
 
 ## 7. Record a goal and daily progress
 
-The dashboard has five sections in this order:
+The dashboard has eight sections:
 
-1. **Goal:** name, start date, end date, weight-loss or weight-gain goal, age, gender, height, starting weight, and target weight. End date cannot precede start date. Dates are chosen by the user, not predicted.
-2. **Daily check-in:** name, date, age, gender, weight, workout duration, dataset workout type, and heart rate. **Save and estimate calories** uses the existing trained model and saves the estimate with the entry. One entry is kept per name/date; saving again updates it. Optional nutrition totals, push-ups, and sit-ups remain available.
-3. **Food log:** date, Veg/Non-veg filter, name, optional search, and selection from all matching catalog items. Log grams or a listed portion, view daily kcal/protein totals, or remove an item. Eggs count as non-veg; milk and dairy count as veg unless other ingredients make the item non-veg.
-4. **Analytics:** filter by name and dates to view saved workout estimates, workout types, food intake, weight, and strength trends. Food-log totals remain separate from manually entered nutrition totals.
-5. **Workout history:** view and download separate goal, check-in, food, and earlier calorie-prediction logs, with the new fields included.
+1. **Goal** saves a weight-loss or weight-gain goal with dates. Select **Include body-fat and duration estimates** to save the estimates with the profile. **Goal → Body fat estimate** opens with **Tape measurements** selected and offers **BMI equation** as an option. Choose **Save body fat estimate** to record the percentage, method, and measurement date in your profile’s history. Saving again for the same date and method updates that entry. Tape uses waist and neck circumference, plus hip circumference for the female equation. For the male equation, measure at the navel. For the female equation, measure at the narrowest part of the waist.
+2. **Goal duration** lets you choose a number of days from the app's estimated planning minimum to its displayed maximum. Review and save average daily energy use, food calories, the difference between them, and protein. The table includes 7-day totals, 30-day totals, and the full duration. The selected number of days sets the goal end date.
+3. **Daily check-in** loads the saved weight, workout, and nutrition for the selected name and date. Choose **Rest day** to record weight and optional calories and protein. Choose **Save and estimate calories** after entering workout details to save a workout check-in. Saving again replaces that day's entry. The page shows saved goal targets for covered dates and reads nutrition totals from Food log, with manually entered totals available when that log is empty. Rest days count in Analytics and are labeled in Workout history.
+4. **Food log** looks up foods by Veg or Non-veg category and records calories and protein for a portion. In **Saved meals**, choose food log items from the selected day to save them as one reusable serving. Change the number of servings to preview calories and protein, then choose **Log meal** to add all the items to the selected date.
+5. **Analytics** shows workout, weight, and nutrition totals for the selected date range. For a named profile, **Weekly progress** uses seven days ending on the selected end date. **Body fat progress** plots saved estimates within the selected dates, with separate series for Tape and BMI. **Monthly progress report** previews and downloads a CSV with workout log totals, daily workout check-ins, planned and actual minutes, lifting volume, and the month's personal records. Each workout source has its own totals. Open **Independent calorie benchmark** to see the bundled model's error by activity and duration.
+6. **Workout history** lists and exports goal, check-in, food, and earlier workout records. Goal history includes the saved body-fat and duration estimates and the calorie and protein targets.
+7. **Fitness chat** answers common questions with local calculations. For a Daily check-in estimate, give the workout type, weight, average heart rate, minutes, and age. Chat can use the active profile’s age or ask for missing inputs. The example `Cardio, 70 kg, 130 bpm, 45 minutes, age 25` gives the same 328.08 kcal as Daily check-in. Other activity questions, such as a run with a distance and pace, can still use the separate local activity calculator. For meals, give a measured portion per food. Choose an example to edit before sending.
+8. **Training** includes the **Workout planner**, **Strength tracker**, **Calorie sandbox**, and **Workout log**. The planner compares Monday–Sunday planned sessions and minutes with the actual minutes you enter. The strength tracker totals your weekly sets and external lifting volume (`sets × reps per set × load`). The sandbox compares WEEE and generic Cardio, with the inputs and tested duration range under **Calorie estimate details**. The workout log accepts completed workouts manually or through **Import CSV** and tracks fastest logged 5K, longest ride, and heaviest external load per exercise.
+
+### Import completed workouts
+
+Open **Training → Workout log → Import CSV** and download the example. Use a comma-separated UTF-8 file with `date`, `activity`, and `duration_minutes` or `duration_seconds`. Optional fields are `start_time`, `distance_km` or `distance_miles`, and `heart_rate_bpm`. Use ISO dates (`YYYY-MM-DD`) and a time such as `07:30`. Preview the file before importing. Fix the rows marked with errors, and existing or repeated workouts will be skipped automatically when you save. Workouts with identical normalized inputs match as duplicates, so give similar sessions distinct start times. Each import supports 500 rows and a file size of 48 KiB.
+
+### Goal planner assumptions
+
+FitPredict estimates body fat using the [legacy military tape equations](https://desmond-doss.tricare.mil/Portals/109/ARN43120-AR_600-9-001-WEB-3.pdf#page=42) or the [Deurenberg BMI equation](https://pubmed.ncbi.nlm.nih.gov/2043597/). The goal planner estimates resting energy with the [Mifflin equations](https://pubmed.ncbi.nlm.nih.gov/2305711/). With tape measurements it uses estimated fat-free mass. With the BMI fallback it uses weight, height, age, and sex directly. The planner averages estimated energy use at the start and target weights with the selected activity level.
+
+The timing calculation is a simplified planning scenario. It uses 7,700 kcal per kilogram of weight change, daily adjustment limits of 500 kcal for loss and 300 kcal for gain, and minimum intake of 1,200 kcal for females and 1,500 kcal for males. Protein is estimated at 1.2 g per kg of starting weight per day. These values are app assumptions and individual energy needs and weight changes vary. The planner supports adults aged 18–78 with starting and target BMI from 18.5 to 49. Choose manual dates if an automated plan is unsuitable. [NIDDK Body Weight Planner](https://www.niddk.nih.gov/bwp) · [Calorie targets](https://www.jacc.org/doi/10.1016/j.jacc.2013.11.004) · [Protein reference](https://pubmed.ncbi.nlm.nih.gov/25926512/)
+
+### Connect the optional Gemini fallback
+
+Set `GEMINI_API_KEY` in the API server's local `.env` or its hosting environment, then restart Flask. Get the key in [Google AI Studio](https://aistudio.google.com/apikey). Set `IACES_GEMINI_MODEL` if your account uses a different supported model. Enable the Gemini checkbox in **Fitness chat** to send recent chat turns to Google only when the local calculator has no answer. Profile and food logs are not attached to the request. The chatbot uses the [Adult Compendium of Physical Activities](https://pacompendium.com/adult-compendium/), USDA FoodData Central, and the Freedom sunflower oil label for supported local answers.
 
 The local datasets contain **14 workout labels**: Cardio, HIIT, Strength, Yoga, and Exercise 1–10. The ten exercise codes have no activity names in their source data and are shown as-is. `GET /workout-types` reads actual dataset columns; `deploy/workout_types.json` is a dataset-derived fallback for deployments without training CSVs.
 
-The current saved calorie model uses **workout duration only**. Other check-in details are recorded but do not change that model's estimate. This update does not train or replace models.
+Adult check-ins use MET ranges from the [Adult Compendium](https://pacompendium.com/conditioning-exercise/). Weight and duration scale the estimate, and average heart rate and age adjust intensity within the chosen activity range. The result includes resting energy over the workout minutes. The unnamed exercise codes use the general conditioning range. Ages 10–18 use the existing trained model. Analytics identifies estimates from each method in the workout trend. The activity-based method has no FitPredict accuracy benchmark against individually measured energy expenditure.
 
 Food categories are inferred conservatively from food and recipe ingredient descriptions in the October 2024 FoodData Central export, including `input_food.csv`. Foods with unclear ingredients are counted as unclassified and excluded from Veg/Non-veg lists. Categories are not official vegetarian certifications. Nutrition values are catalog estimates, not personalized targets.
 
@@ -218,7 +262,7 @@ Existing databases gain nullable columns automatically. Older records remain rea
 - `GET /workouts?user_name=...` — saved history when database storage is enabled.
 - `GET /fitness-profile?user_name=...` and `PUT /fitness-profile` — read or save a goal profile.
 - `GET /workout-types` — dataset-derived workout labels and counts.
-- `GET /progress?user_name=...` and `POST /progress` — read or save a daily check-in with a server-calculated calorie estimate.
+- `GET /progress?user_name=...` and `POST /progress` — read or save a daily workout or rest-day check-in.
 - `GET /foods?diet_type=veg` or `non_veg` — list all foods in that category; optional `q` filters descriptions. Legacy unfiltered search requires at least two characters.
 - `POST /food-entries`, `GET /food-entries?user_name=...&entry_date=YYYY-MM-DD`, and `DELETE /food-entries/<id>?user_name=...` — estimate, save, list, and remove food-log entries. Database storage must be enabled.
 
@@ -236,6 +280,16 @@ Example request:
 ```
 
 The API returns HTTP 503 from `/calories` until a trained model artifact exists. Invalid request values return HTTP 400.
+
+## Run the automated tests
+
+```powershell
+uv sync --locked
+$env:FITPREDICT_MODEL_PATH = 'deploy/workout.joblib'
+uv run --no-sync python -m unittest discover -s tests -v
+```
+
+The tests use the bundled workout model, a synthetic food catalog, and temporary SQLite databases. GitHub Actions runs the same suite for pushes and pull requests targeting `main`.
 
 ## Before sharing the project
 

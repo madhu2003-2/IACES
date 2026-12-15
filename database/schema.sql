@@ -45,6 +45,7 @@ CREATE TABLE IF NOT EXISTS fitness_profiles (
   target_weight_kg DECIMAL(6,2) NOT NULL,
   start_date DATE NULL,
   end_date DATE NULL,
+  plan_json TEXT NULL,
   created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
   PRIMARY KEY (user_id),
@@ -69,6 +70,7 @@ CREATE TABLE IF NOT EXISTS goal_profile_log (
   target_weight_kg DECIMAL(6,2) NOT NULL,
   start_date DATE NULL,
   end_date DATE NULL,
+  plan_json TEXT NULL,
   saved_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
   KEY idx_goal_log_user (user_id, saved_at),
   CONSTRAINT fk_goal_log_user FOREIGN KEY (user_id) REFERENCES users(user_id) ON DELETE CASCADE
@@ -125,4 +127,58 @@ CREATE TABLE IF NOT EXISTS food_entries (
   CONSTRAINT chk_food_amount CHECK (amount_g BETWEEN 0.1 AND 5000),
   CONSTRAINT chk_food_calories CHECK (calories_kcal >= 0),
   CONSTRAINT chk_food_protein CHECK (protein_g >= 0)
+);
+
+CREATE TABLE IF NOT EXISTS workout_plans (
+  plan_id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  user_id BIGINT UNSIGNED NOT NULL,
+  entry_date DATE NOT NULL,
+  workout_type VARCHAR(100) NOT NULL,
+  planned_minutes DECIMAL(7,2) NOT NULL,
+  completed_minutes DECIMAL(7,2) NULL,
+  FOREIGN KEY (user_id) REFERENCES users(user_id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS strength_entries (
+  strength_id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  user_id BIGINT UNSIGNED NOT NULL,
+  entry_date DATE NOT NULL,
+  exercise VARCHAR(100) NOT NULL,
+  set_count SMALLINT NOT NULL,
+  reps_per_set SMALLINT NOT NULL,
+  load_kg DECIMAL(7,2) NOT NULL,
+  FOREIGN KEY (user_id) REFERENCES users(user_id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS saved_meals (
+  meal_id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  user_id BIGINT UNSIGNED NOT NULL,
+  meal_name VARCHAR(100) NOT NULL,
+  items_json TEXT NOT NULL,
+  FOREIGN KEY (user_id) REFERENCES users(user_id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS logged_workouts (
+  log_id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  user_id BIGINT UNSIGNED NOT NULL,
+  entry_date DATE NOT NULL,
+  start_time VARCHAR(8) NULL,
+  workout_type VARCHAR(100) NOT NULL,
+  duration_minutes DECIMAL(7,2) NOT NULL,
+  distance_km DECIMAL(8,3) NULL,
+  heart_rate_bpm DECIMAL(5,1) NULL,
+  origin VARCHAR(12) NOT NULL,
+  fingerprint CHAR(64) NOT NULL,
+  UNIQUE (user_id, fingerprint),
+  FOREIGN KEY (user_id) REFERENCES users(user_id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS body_fat_entries (
+  body_fat_id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  user_id BIGINT UNSIGNED NOT NULL,
+  entry_date DATE NOT NULL,
+  method VARCHAR(8) NOT NULL CHECK (method IN ('tape', 'bmi')),
+  body_fat_percent DECIMAL(4,1) NOT NULL CHECK (body_fat_percent BETWEEN 3 AND 60),
+  UNIQUE (user_id, entry_date, method),
+  FOREIGN KEY (user_id) REFERENCES users(user_id) ON DELETE CASCADE
 );

@@ -1,0 +1,95 @@
+{
+  "study": "Chowdhury et al. (2017), University of Bath",
+  "dataset": "https://researchdata.bath.ac.uk/248/",
+  "paper": "https://doi.org/10.1371/journal.pone.0171720",
+  "workbook_sha256": "ef9ef6dd4fe955cba15707411953e3d181573d468595697f273a0e936bbe8e4b",
+  "model_sha256": "3473490fdd69f2631f0d3d2bc853d9131dcb8a4f4c89640999c9f51bdbb8ff11",
+  "overall": {
+    "bouts": 150,
+    "participants": 30,
+    "measured_mean_kcal": 59.922,
+    "predicted_mean_kcal": 75.976,
+    "mae_kcal": 24.153,
+    "rmse_kcal": 29.53,
+    "bias_kcal": 16.054
+  },
+  "by_activity": [
+    {
+      "activity": "Stairs",
+      "duration_minutes": 5,
+      "bouts": 30,
+      "participants": 30,
+      "measured_mean_kcal": 35.966,
+      "predicted_mean_kcal": 42.209,
+      "mae_kcal": 7.953,
+      "rmse_kcal": 9.587,
+      "bias_kcal": 6.242
+    },
+    {
+      "activity": "Walking",
+      "duration_minutes": 10,
+      "bouts": 30,
+      "participants": 30,
+      "measured_mean_kcal": 41.177,
+      "predicted_mean_kcal": 84.417,
+      "mae_kcal": 43.241,
+      "rmse_kcal": 44.287,
+      "bias_kcal": 43.241
+    },
+    {
+      "activity": "Load carriage",
+      "duration_minutes": 10,
+      "bouts": 30,
+      "participants": 30,
+      "measured_mean_kcal": 49.086,
+      "predicted_mean_kcal": 84.417,
+      "mae_kcal": 35.331,
+      "rmse_kcal": 37.504,
+      "bias_kcal": 35.331
+    },
+    {
+      "activity": "Cycling",
+      "duration_minutes": 10,
+      "bouts": 30,
+      "participants": 30,
+      "measured_mean_kcal": 74.359,
+      "predicted_mean_kcal": 84.417,
+      "mae_kcal": 14.574,
+      "rmse_kcal": 17.224,
+      "bias_kcal": 10.059
+    },
+    {
+      "activity": "Jogging",
+      "duration_minutes": 10,
+      "bouts": 30,
+      "participants": 30,
+      "measured_mean_kcal": 99.02,
+      "predicted_mean_kcal": 84.417,
+      "mae_kcal": 19.668,
+      "rmse_kcal": 24.573,
+      "bias_kcal": -14.603
+    }
+  ],
+  "by_duration": [
+    {
+      "duration_minutes": 5,
+      "bouts": 30,
+      "participants": 30,
+      "measured_mean_kcal": 35.966,
+      "predicted_mean_kcal": 42.209,
+      "mae_kcal": 7.953,
+      "rmse_kcal": 9.587,
+      "bias_kcal": 6.242
+    },
+    {
+      "duration_minutes": 10,
+      "bouts": 120,
+      "participants": 30,
+      "measured_mean_kcal": 65.911,
+      "predicted_mean_kcal": 84.417,
+      "mae_kcal": 28.203,
+      "rmse_kcal": 32.666,
+      "bias_kcal": 18.507
+    }
+  ]
+}

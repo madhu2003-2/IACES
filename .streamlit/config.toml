@@ -1,0 +1,43 @@
+[server]
+port = 8502
+
+[theme]
+font = "sans-serif"
+headingFont = "Bahnschrift"
+headingFontSizes = ["2.75rem", "1.75rem", "1.375rem", "1.125rem"]
+headingFontWeights = [700, 700, 650, 600]
+metricValueFontWeight = 650
+baseRadius = "0.75rem"
+buttonRadius = "0.5rem"
+paddingTop = "0.75rem"
+paddingBottom = "3rem"
+showWidgetBorder = true
+showSidebarBorder = true
+
+[theme.light]
+primaryColor = "#006F62"
+backgroundColor = "#F7F9F6"
+secondaryBackgroundColor = "#FFFFFF"
+textColor = "#182A27"
+linkColor = "#006F62"
+borderColor = "#CFDBD5"
+dataframeHeaderBackgroundColor = "#E6EFEA"
+chartCategoricalColors = ["#007F72", "#366FAD", "#AD541E", "#7655A3", "#80620F", "#B74670"]
+
+[theme.light.sidebar]
+backgroundColor = "#EAF1EB"
+secondaryBackgroundColor = "#F9FBF8"
+
+[theme.dark]
+primaryColor = "#008878"
+backgroundColor = "#080F17"
+secondaryBackgroundColor = "#192735"
+textColor = "#EEF5F4"
+linkColor = "#71DBC2"
+borderColor = "#344758"
+dataframeHeaderBackgroundColor = "#233546"
+chartCategoricalColors = ["#71DBC2", "#8DBAFF", "#FFB97F", "#CAB1F7", "#E6D287", "#F597BA"]
+
+[theme.dark.sidebar]
+backgroundColor = "#131F2C"
+secondaryBackgroundColor = "#1D2B39"

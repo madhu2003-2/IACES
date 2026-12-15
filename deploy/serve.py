@@ -6,6 +6,7 @@ import sys
 import tempfile
 import threading
 
+from dotenv import load_dotenv
 from flask import abort, g, request
 from waitress import create_server
 
@@ -16,10 +17,11 @@ def run(session_root):
     os.environ.update(
         DATABASE_ENABLED="true",
         DATABASE_BACKEND="sqlite",
-        IACES_HOSTED_SESSION_DIR=str(session_root),
         FITPREDICT_MODEL_PATH=str(ROOT / "deploy/workout.joblib"),
         FITPREDICT_MANIFEST_PATH=str(ROOT / "deploy/workout_manifest.json"),
     )
+    if session_root is not None:
+        os.environ["IACES_HOSTED_SESSION_DIR"] = str(session_root)
     # Import after applying the hosted settings. The local CLI retains its own config.
     from iaces.api.app import create_app
     from iaces.ml.predict import load_model
@@ -30,6 +32,8 @@ def run(session_root):
 
     @app.before_request
     def use_session_history():
+        if session_root is None:
+            return
         session = request.headers.get("X-IACES-Session", "")
         if not re.fullmatch(r"session-[a-z0-9_]+", session):
             abort(403)
@@ -57,5 +61,9 @@ def run(session_root):
 
 
 if __name__ == "__main__":
-    with tempfile.TemporaryDirectory(prefix="iaces-hosted-") as directory:
-        run(Path(directory))
+    load_dotenv(ROOT / ".env")
+    if os.getenv("IACES_ACCOUNT_DATABASE", "").strip():
+        run(None)
+    else:
+        with tempfile.TemporaryDirectory(prefix="iaces-hosted-") as directory:
+            run(Path(directory))

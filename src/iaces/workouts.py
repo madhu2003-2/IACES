@@ -1,9 +1,10 @@
-"""Workout choices observed in the project's datasets; no model training."""
+"""Workout choices from the project's datasets and activity-specific calibration."""
 import csv
 import json
 from functools import lru_cache
 
 from iaces.config import PROJECT_ROOT
+from iaces.weee_cardio import WEEE_ACTIVITIES
 
 
 class WorkoutCatalogUnavailable(RuntimeError):
@@ -29,7 +30,11 @@ def workout_catalog():
         snapshot = PROJECT_ROOT/'deploy/workout_types.json'
         if not snapshot.is_file():
             raise WorkoutCatalogUnavailable('Workout choices are unavailable. Restore the workout datasets or catalog snapshot.')
-        return json.loads(snapshot.read_text(encoding='utf-8'))
+        data = json.loads(snapshot.read_text(encoding='utf-8'))
+        found = {item['value']: set(item['sources']) for item in data['types']}
+    for activity in WEEE_ACTIVITIES:
+        found.setdefault(activity, set()).add('WEEE')
+
     def key(value):
         numbered = value.startswith('Exercise ') and value[9:].isdigit()
         return (1, int(value[9:])) if numbered else (0, value.casefold())

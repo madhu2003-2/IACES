@@ -2,7 +2,15 @@
 
 ## Summary
 
-FitPredict AI reports an experimental estimate of workout calories. The current serving model fits a single nonnegative coefficient to duration, with no intercept. Trained on 19,837 sessions, it returns approximately 8.44 kcal per minute. A 45-minute workout produces 379.88 kcal. This coefficient describes a fit to the local training labels. The Flask API and Streamlit dashboard identify which inputs affect the estimate.
+The standalone `/calories` endpoint serves an experimental model fitted to 19,837 local workout sessions. The bundled pipeline uses a single nonnegative coefficient on duration and returns approximately 8.44 kcal per minute. It returns 379.88 kcal for 45 minutes. `/model-info` reports this trained artifact and its historical evaluation. Adult Daily check-in uses the separate method below.
+
+## Adult Daily check-in
+
+Workout type selects a reference band from the [2024 Adult Compendium](https://pacompendium.com/conditioning-exercise/). The bands are 4.8–8.0 MET for Cardio, 3.5–6.0 for Strength, 2.3–4.0 for Yoga, and 7.0–11.0 for HIIT. The unnamed Exercise 1–10 codes share a 3.8–5.5 MET conditioning band. MET is a standardized activity-intensity unit.
+
+FitPredict assumes a reference resting heart rate of 70 bpm and uses the [Tanaka age equation](https://pubmed.ncbi.nlm.nih.gov/11153730/) for a reference maximum. It maps the average workout heart rate from 30% to 85% of estimated heart-rate reserve into the chosen MET band and bounds the result at the endpoints. These interpolation choices are app assumptions. Gross session energy is `MET × 3.5 × weight_kg × duration_minutes / 200`. The amount includes energy used at rest over those minutes. This is an uncalibrated estimate. Fitness, medication, training intensity, and measurement quality can affect a person’s actual heart rate and energy use. The standard bands come from adult population reference values, with no separate older-adult calibration in this app.
+
+The routing threshold is age 19. Ages 10–18 still use the existing experimental model. Rest days skip estimation. The saved `calorie_source` separates adult check-ins made with this method from previously saved model estimates. The holdout scores below apply to the trained model only.
 
 ## Intended use
 
@@ -41,6 +49,8 @@ All MAEs are in kcal. With equal weight for each file, the selection procedure a
 **Why errors remain large.** Median session lengths were 16, 40 and 75.6 minutes respectively. The within-file correlation of duration with calories was 0.955, 0.022 and 0.908. The exercise file has very little linear association between duration and its target. The gym file has a much higher median calorie label (893 kcal) than the short-workout file (79 kcal). Two held-out sources still have negative selection R². The benchmark has influenced model development. A new source with documented measurement methods is needed to test transfer independently.
 
 ## Model information
+
+See the [independent calorimetry benchmark](independent_benchmark.md) for a fixed-artifact evaluation by exercise and duration on a separate laboratory study.
 
 `GET /model-info` identifies the final candidate, active inputs and evaluation protocol. For multi-source training, `source_selected` denotes predictions from the training-only choice in each outer fold. The comparisons for individual candidates are in `reports/model_source_comparison.csv`. For models without tree importance, the API reports the change in MAE (kcal) after shuffling each input five times on up to 1,500 sampled training rows. This describes the fitted model and is separate from the held-out performance test. Tree models retain impurity-based importance.
 

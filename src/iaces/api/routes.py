@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import json
 import logging
-from datetime import date
+from datetime import date, timedelta
 
-from flask import Blueprint, jsonify, request
+from flask import Blueprint, current_app, g, jsonify, request
 
-from iaces.config import DATABASE_ENABLED, MODEL_PATH
+from iaces.config import DATABASE_ENABLED, MODEL_PATH, PROJECT_ROOT
 from iaces.database import (
     get_fitness_profile,
     get_linked_history,
@@ -20,7 +21,7 @@ from iaces.database import (
     save_progress_entry,
     save_workout,
 )
-from iaces.api.services import calorie_model_inputs, describe_model, estimate_calories
+from iaces.api.services import calorie_model_inputs, describe_model, estimate_calories, estimate_checkin_calories
 from iaces.api.validation import (
     validate_fitness_profile_payload,
     validate_food_entry_payload,
@@ -29,12 +30,32 @@ from iaces.api.validation import (
 )
 from iaces.ml.predict import ModelUnavailableError
 from iaces.ml.fitness_assessment import AssessmentModelUnavailable, predict_assessment, validate as validate_assessment
+from iaces.fitness_chat import answer_question
 from iaces.nutrition import NutritionDataUnavailableError, estimate_food, search_foods, food_catalog_counts
+from iaces.weee_cardio import WEEE_REPORT_PATH
 from iaces.workouts import WorkoutCatalogUnavailable, workout_catalog
+from iaces.weekly_progress import summarize_week
 
 
 LOGGER = logging.getLogger("fitpredict.api")
 api = Blueprint("api", __name__)
+
+
+def _history_enabled():
+    return DATABASE_ENABLED or current_app.config.get("ACCOUNT_DATABASE") is not None
+
+
+def _tracker_name():
+    account = getattr(g, "account", None)
+    return account["storage_name"] if account else request.args.get("user_name", "").strip()
+
+
+def _tracker_payload():
+    payload = request.get_json(silent=True)
+    account = getattr(g, "account", None)
+    if account and isinstance(payload, dict):
+        return {**payload, "user_name": account["storage_name"]}
+    return payload
 
 
 @api.post("/fitness-assessment")
@@ -61,7 +82,7 @@ def health():
             "service": "iaces-api",
             "status": "ok",
             "model_available": model_available,
-            "database_enabled": DATABASE_ENABLED,
+            "database_enabled": _history_enabled(),
         }
     ), 200
 
@@ -88,9 +109,28 @@ def model_info():
         return jsonify({"success": False, "error": "Model information is unavailable."}), 500
 
 
+@api.get("/model-benchmark")
+def model_benchmark():
+    try:
+        path = PROJECT_ROOT / "reports" / "independent_calorimetry.json"
+        report = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return jsonify(success=False, error="The independent benchmark report is unavailable."), 503
+    return jsonify(success=True, report=report), 200
+
+
+@api.get("/running-cycling-benchmark")
+def running_cycling_benchmark():
+    try:
+        report = json.loads(WEEE_REPORT_PATH.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return jsonify(success=False, error="The running and cycling benchmark report is unavailable."), 503
+    return jsonify(success=True, report=report), 200
+
+
 @api.post("/calories")
 def calories():
-    payload = request.get_json(silent=True)
+    payload = _tracker_payload()
     values, errors = validate_prediction_payload(payload)
     if errors or values is None:
         return jsonify({"success": False, "errors": errors}), 400
@@ -106,7 +146,7 @@ def calories():
 
     history_saved = False
     history_message = "Workout history is disabled."
-    if DATABASE_ENABLED:
+    if _history_enabled():
         try:
             save_workout(values, estimate)
             history_saved = True
@@ -129,7 +169,7 @@ def calories():
 
 @api.get("/workouts")
 def workouts():
-    if not DATABASE_ENABLED:
+    if not _history_enabled():
         return jsonify(
             {
                 "success": False,
@@ -137,7 +177,7 @@ def workouts():
             }
         ), 503
 
-    user_name = request.args.get("user_name", "").strip() or None
+    user_name = _tracker_name() or None
     try:
         rows = get_workouts(user_name=user_name)
     except Exception:
@@ -148,9 +188,9 @@ def workouts():
 
 @api.get("/history")
 def linked_history():
-    if not DATABASE_ENABLED:
+    if not _history_enabled():
         return jsonify({"success": False, "error": "History is disabled. Enable SQLite or MySQL in .env."}), 503
-    user_name = request.args.get("user_name", "").strip() or None
+    user_name = _tracker_name() or None
     try:
         logs = get_linked_history(user_name=user_name)
     except Exception:
@@ -161,11 +201,11 @@ def linked_history():
 
 @api.get("/fitness-profile")
 def fitness_profile():
-    if not DATABASE_ENABLED:
+    if not _history_enabled():
         return jsonify(
             {"success": False, "error": "Progress tracking is disabled. Enable SQLite or MySQL in .env."}
         ), 503
-    user_name = request.args.get("user_name", "").strip()
+    user_name = _tracker_name()
     if not user_name:
         return jsonify({"success": False, "error": "user_name is required."}), 400
     try:
@@ -178,11 +218,11 @@ def fitness_profile():
 
 @api.put("/fitness-profile")
 def save_fitness_profile_route():
-    if not DATABASE_ENABLED:
+    if not _history_enabled():
         return jsonify(
             {"success": False, "error": "Progress tracking is disabled. Enable SQLite or MySQL in .env."}
         ), 503
-    values, errors = validate_fitness_profile_payload(request.get_json(silent=True))
+    values, errors = validate_fitness_profile_payload(_tracker_payload())
     if errors or values is None:
         return jsonify({"success": False, "errors": errors}), 400
     try:
@@ -193,41 +233,111 @@ def save_fitness_profile_route():
     return jsonify({"success": True, "profile": profile}), 200
 
 
+@api.post("/goal-plan")
+def preview_goal_plan():
+    values, errors = validate_fitness_profile_payload(_tracker_payload())
+    if errors or values is None:
+        return jsonify({"success": False, "errors": errors}), 400
+    if "plan" not in values:
+        return jsonify({"success": False, "error": "Planning inputs are required."}), 400
+    return jsonify({"success": True, "plan": values["plan"]}), 200
+
+
+@api.post("/fitness-chat")
+def fitness_chat():
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict):
+        return jsonify({"success": False, "error": "Request body must be a JSON object."}), 400
+    messages = payload.get("messages")
+    if not isinstance(messages, list) or not 1 <= len(messages) <= 9 or len(messages) % 2 == 0:
+        return jsonify({"success": False, "error": "Send one to five user messages with their preceding replies."}), 400
+    cleaned = []
+    for index, item in enumerate(messages):
+        role = "user" if index % 2 == 0 else "model"
+        limit = 600 if role == "user" else 5000
+        if not isinstance(item, dict) or item.get("role") != role or not isinstance(item.get("text"), str):
+            return jsonify({"success": False, "error": "Alternate user messages and assistant replies."}), 400
+        text = item["text"].strip()
+        if not 1 <= len(text) <= limit:
+            return jsonify({"success": False, "error": f"Each {role} message must contain 1 to {limit} characters."}), 400
+        cleaned.append({"role": role, "text": text})
+    weight = payload.get("weight_kg")
+    if weight is not None and (type(weight) not in {int, float} or not 20 <= weight <= 350):
+        return jsonify({"success": False, "error": "Enter a body weight from 20 to 350 kg."}), 400
+    age = payload.get("age")
+    if age is not None and (type(age) is not int or not 10 <= age <= 100):
+        return jsonify({"success": False, "error": "Enter an age from 10 to 100 in whole years."}), 400
+    gender = payload.get("gender")
+    if gender is not None and (not isinstance(gender, str) or gender not in {"male", "female"}):
+        return jsonify({"success": False, "error": "The earlier workout model uses female or male as its gender input."}), 400
+    answer, source = answer_question(cleaned, weight, age=age, gender=gender, use_gemini=payload.get("use_gemini") is True)
+    return jsonify({"success": True, "answer": answer, "source": source}), 200
+
+
 @api.get("/progress")
 def progress_entries():
-    if not DATABASE_ENABLED:
+    if not _history_enabled():
         return jsonify(
             {"success": False, "error": "Progress tracking is disabled. Enable SQLite or MySQL in .env."}
         ), 503
-    user_name = request.args.get("user_name", "").strip()
+    user_name = _tracker_name()
     if not user_name:
         return jsonify({"success": False, "error": "user_name is required."}), 400
+    entry_date = request.args.get("entry_date")
+    if entry_date is not None:
+        try:
+            entry_date = date.fromisoformat(entry_date).isoformat()
+        except ValueError:
+            return jsonify({"success": False, "error": "entry_date must be YYYY-MM-DD."}), 400
     try:
-        entries = get_progress_entries(user_name)
+        entries = get_progress_entries(user_name, entry_date=entry_date)
     except Exception:
         LOGGER.exception("Progress entries could not be retrieved")
         return jsonify({"success": False, "error": "Progress history is unavailable."}), 503
     return jsonify({"success": True, "entries": entries}), 200
 
 
+@api.get("/weekly-progress")
+def weekly_progress():
+    if not _history_enabled():
+        return jsonify(success=False, error="Enable history to view weekly progress."), 503
+    user_name = _tracker_name()
+    if not user_name:
+        return jsonify(success=False, error="user_name is required."), 400
+    try:
+        end = date.fromisoformat(request.args.get("end_date", date.today().isoformat()))
+        start = end - timedelta(days=6)
+    except (ValueError, OverflowError):
+        return jsonify(success=False, error="Choose an end date for a seven-day window."), 400
+    try:
+        rows = get_progress_entries(user_name, limit=7, date_range=(start.isoformat(), end.isoformat()))
+        summary = summarize_week(end, rows, get_fitness_profile(user_name))
+    except Exception:
+        LOGGER.exception("Weekly progress could not be retrieved")
+        return jsonify(success=False, error="Weekly progress is unavailable."), 503
+    return jsonify(success=True, summary=summary), 200
+
+
 @api.post("/progress")
 def save_progress():
-    if not DATABASE_ENABLED:
+    if not _history_enabled():
         return jsonify(
             {"success": False, "error": "Progress tracking is disabled. Enable SQLite or MySQL in .env."}
         ), 503
     try:
-        values, errors = validate_progress_payload(request.get_json(silent=True))
+        values, errors = validate_progress_payload(_tracker_payload())
     except (WorkoutCatalogUnavailable, OSError, ValueError) as exc:
         return jsonify({'success':False, 'error':str(exc)}), 503
     if errors or values is None:
         return jsonify({"success": False, "errors": errors}), 400
     try:
-        prediction_values = {'age':values['age'], 'gender':values['gender'],
-                             'weight':values['weight_kg'], 'duration':values['workout_duration_minutes'],
-                             'heart_rate':values['heart_rate_bpm']}
-        values['calories_burned'] = round(estimate_calories(prediction_values), 2)
-        model_inputs = calorie_model_inputs()
+        model_inputs = []
+        if values['calorie_source'] == 'model':
+            estimate = estimate_checkin_calories(workout_type=values['workout_type'], weight_kg=values['weight_kg'],
+                heart_rate_bpm=values['heart_rate_bpm'], duration_minutes=values['workout_duration_minutes'],
+                age=values['age'], gender=values['gender'])
+            values.update(calories_burned=estimate.kcal, calorie_source=estimate.source)
+            model_inputs = list(estimate.inputs)
         entry = save_progress_entry(values)
     except ModelUnavailableError as exc:
         return jsonify({'success':False, 'error':str(exc)}), 503
@@ -261,11 +371,11 @@ def foods():
 
 @api.post("/food-entries")
 def add_food_entry():
-    if not DATABASE_ENABLED:
+    if not _history_enabled():
         return jsonify(
             {"success": False, "error": "Food logging is disabled. Enable SQLite or MySQL in .env."}
         ), 503
-    values, errors = validate_food_entry_payload(request.get_json(silent=True))
+    values, errors = validate_food_entry_payload(_tracker_payload())
     if errors or values is None:
         return jsonify({"success": False, "errors": errors}), 400
     try:
@@ -303,11 +413,11 @@ def add_food_entry():
 
 @api.get("/food-entries")
 def food_entries():
-    if not DATABASE_ENABLED:
+    if not _history_enabled():
         return jsonify(
             {"success": False, "error": "Food logging is disabled. Enable SQLite or MySQL in .env."}
         ), 503
-    user_name = request.args.get("user_name", "").strip()
+    user_name = _tracker_name()
     if not user_name:
         return jsonify({"success": False, "error": "user_name is required."}), 400
     entry_date = request.args.get("entry_date", date.today().isoformat())
@@ -334,11 +444,11 @@ def food_entries():
 
 @api.delete("/food-entries/<int:entry_id>")
 def remove_food_entry(entry_id: int):
-    if not DATABASE_ENABLED:
+    if not _history_enabled():
         return jsonify(
             {"success": False, "error": "Food logging is disabled. Enable SQLite or MySQL in .env."}
         ), 503
-    user_name = request.args.get("user_name", "").strip()
+    user_name = _tracker_name()
     if not user_name:
         return jsonify({"success": False, "error": "user_name is required."}), 400
     try:

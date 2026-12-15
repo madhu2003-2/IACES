@@ -5,6 +5,9 @@ from __future__ import annotations
 from datetime import date
 from numbers import Real
 from typing import Any
+
+from iaces.goal_planning import ACTIVITY_LEVELS, MAX_PLANNING_DAYS, MEASUREMENTS, build_goal_plan
+from iaces.workout_energy import MIN_ADULT_REFERENCE_AGE
 from iaces.workouts import workout_catalog
 
 
@@ -44,10 +47,10 @@ def validate_prediction_payload(payload: object) -> tuple[dict[str, Any] | None,
         if isinstance(value, bool) or not isinstance(value, Real):
             errors.append(f"{field} must be a number.")
             continue
-        number = float(value)
-        if not minimum <= number <= maximum:
+        if not minimum <= value <= maximum:
             errors.append(f"{field} must be between {minimum} and {maximum}.")
             continue
+        number = float(value)
         if field == "age" and not number.is_integer():
             errors.append("age must be a whole number of years.")
             continue
@@ -92,10 +95,10 @@ def _clean_number(
     if isinstance(value, bool) or not isinstance(value, Real):
         errors.append(f"{field} must be a number.")
         return None
-    number = float(value)
-    if not minimum <= number <= maximum:
+    if not minimum <= value <= maximum:
         errors.append(f"{field} must be between {minimum:g} and {maximum:g}.")
         return None
+    number = float(value)
     if whole_number and not number.is_integer():
         errors.append(f"{field} must be a whole number.")
         return None
@@ -166,13 +169,37 @@ def validate_fitness_profile_payload(
     if 'start_date' in cleaned and 'end_date' in cleaned and cleaned['end_date'] < cleaned['start_date']:
         errors.append('End date must be on or after start date.')
 
+    if not errors and payload.get("planning") is not None:
+        planning = payload["planning"]
+        if not isinstance(planning, dict):
+            return None, ["planning must be a JSON object."]
+        activity = planning.get("activity_level")
+        if not isinstance(activity, str) or activity not in ACTIVITY_LEVELS:
+            return None, ["Choose a supported activity level."]
+        inputs = {"activity_level": activity}
+        for field, (minimum, maximum) in MEASUREMENTS.items():
+            value = _clean_number(planning, field, errors, minimum=minimum, maximum=maximum, required=False)
+            if value is not None:
+                inputs[field] = value
+        duration = _clean_number(planning, "duration_days", errors, minimum=1, maximum=MAX_PLANNING_DAYS,
+                                 required=False, whole_number=True)
+        if duration is not None:
+            inputs["duration_days"] = duration
+        if not errors:
+            try:
+                cleaned["plan"] = build_goal_plan(cleaned, inputs)
+                if duration is not None:
+                    cleaned["end_date"] = cleaned["plan"]["end_date"]
+            except (ValueError, OverflowError) as exc:
+                errors.append(str(exc))
+
     return (None, errors) if errors else (cleaned, [])
 
 
 def validate_progress_payload(
     payload: object,
 ) -> tuple[dict[str, Any] | None, list[str]]:
-    """Validate one dated weight, workout, nutrition, and strength check-in."""
+    """Validate one dated workout or rest-day check-in."""
     if not isinstance(payload, dict):
         return None, ["Request body must be a JSON object."]
 
@@ -202,36 +229,39 @@ def validate_progress_payload(
     if weight is not None:
         cleaned["weight_kg"] = weight
 
-    optional_fields = (
-        ("workout_duration_minutes", 0, 600, False),
-        ("calories_consumed", 0, 15000, False),
-        ("protein_grams", 0, 500, False),
-        ("pushups", 0, 5000, True),
-        ("situps", 0, 5000, True),
-    )
-    for field, minimum, maximum, whole_number in optional_fields:
-        value = _clean_number(
-            payload,
-            field,
-            errors,
-            minimum=minimum,
-            maximum=maximum,
-            required=False,
-            whole_number=whole_number,
-        )
-        cleaned[field] = value
+    for field, maximum in (("calories_consumed", 15000), ("protein_grams", 500)):
+        cleaned[field] = _clean_number(payload, field, errors, minimum=0, maximum=maximum, required=False)
 
-    for field, minimum, maximum, whole in [('age',10,100,True),('heart_rate_bpm',30,240,False)]:
-        cleaned[field] = _clean_number(payload,field,errors,minimum=minimum,maximum=maximum,
-                                       required=True,whole_number=whole)
+    rest_day = payload.get('rest_day', False)
+    if not isinstance(rest_day, bool):
+        return None, [*errors, 'rest_day must be true or false.']
+    cleaned['calories_burned'] = None
+    if rest_day:
+        cleaned.update(age=None, gender=None, heart_rate_bpm=None, workout_duration_minutes=None,
+                       workout_type=None, pushups=None, situps=None, calorie_source='rest_day')
+        return (None, errors) if errors else (cleaned, [])
+
+    numeric_fields = (
+        ('age', 10, 100, True, True),
+        ('heart_rate_bpm', 30, 240, True, False),
+        ('workout_duration_minutes', 1, 300, True, False),
+        ('pushups', 0, 5000, False, True),
+        ('situps', 0, 5000, False, True),
+    )
+    for field, minimum, maximum, required, whole in numeric_fields:
+        cleaned[field] = _clean_number(payload, field, errors, minimum=minimum, maximum=maximum,
+                                       required=required, whole_number=whole)
     gender = payload.get('gender')
-    if not isinstance(gender,str) or gender.strip().lower() not in {'male','female'}:
-        errors.append('gender must be Male or Female for the calorie model.')
-    else:
-        cleaned['gender'] = gender.strip().lower()
-    duration = cleaned.get('workout_duration_minutes')
-    if duration is None or not 1 <= duration <= 300:
-        errors.append('workout_duration_minutes must be between 1 and 300 for calorie estimation.')
+    if isinstance(gender, str):
+        gender = gender.strip().lower()
+    age = cleaned['age']
+    requires_gender = age is not None and age < MIN_ADULT_REFERENCE_AGE
+    if (requires_gender or gender is not None) and gender not in ('male', 'female'):
+        if requires_gender:
+            errors.append(f'gender must be male or female for ages 10–{MIN_ADULT_REFERENCE_AGE - 1}.')
+        else:
+            errors.append('gender must be male or female when supplied.')
+    cleaned['gender'] = gender
     workout_type = payload.get('workout_type', '')
 
     if not isinstance(workout_type, str) or workout_type.strip() not in {
@@ -240,8 +270,6 @@ def validate_progress_payload(
         errors.append('Select a workout_type present in the workout dataset.')
     else:
         cleaned['workout_type'] = workout_type.strip()
-    
-    cleaned['calories_burned'] = None
     cleaned['calorie_source'] = 'model'
     return (None, errors) if errors else (cleaned, [])
 

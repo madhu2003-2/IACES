@@ -1,0 +1,152 @@
+{
+  "dataset": "https://zenodo.org/records/6420886",
+  "paper": "https://doi.org/10.1038/s41597-022-01643-5",
+  "license": "CC BY 4.0",
+  "archive_sha256": "44eb24c2b65523dfc9fd1fd59feefc89277a37ee5a88652c52f8dff22cd4a401",
+  "bundled_model_sha256": "3473490fdd69f2631f0d3d2bc853d9131dcb8a4f4c89640999c9f51bdbb8ff11",
+  "evaluation": "Leave one participant out. All bouts from the test participant are withheld from fitting.",
+  "reference": "Gross kcal from measured oxygen uptake at 5 kcal per litre of O2.",
+  "ridge_alpha": 1.0,
+  "coverage": {
+    "participants_in_archive": 17,
+    "by_stage": {
+      "Cycle1": {
+        "retained": 15,
+        "invalid_timing": 1,
+        "insufficient_samples": 1
+      },
+      "Cycle2": {
+        "retained": 16,
+        "invalid_timing": 1,
+        "insufficient_samples": 0
+      },
+      "Run1": {
+        "retained": 12,
+        "invalid_timing": 1,
+        "insufficient_samples": 4
+      },
+      "Run2": {
+        "retained": 4,
+        "invalid_timing": 1,
+        "insufficient_samples": 12
+      }
+    },
+    "retained_duration_minutes": [
+      3.2,
+      5.0
+    ]
+  },
+  "overall": {
+    "bouts": 47,
+    "participants": 16,
+    "models": {
+      "bundled_duration_only": {
+        "mae_kcal": 18.521,
+        "rmse_kcal": 20.719,
+        "bias_kcal": 17.9
+      },
+      "generic_cardio": {
+        "mae_kcal": 13.081,
+        "rmse_kcal": 15.289,
+        "bias_kcal": 11.591
+      },
+      "weee_cardio_v1": {
+        "mae_kcal": 7.777,
+        "rmse_kcal": 9.901,
+        "bias_kcal": 0.582
+      }
+    }
+  },
+  "by_activity": [
+    {
+      "activity": "Cycling",
+      "bouts": 31,
+      "participants": 16,
+      "models": {
+        "bundled_duration_only": {
+          "mae_kcal": 21.715,
+          "rmse_kcal": 23.537,
+          "bias_kcal": 21.715
+        },
+        "generic_cardio": {
+          "mae_kcal": 14.102,
+          "rmse_kcal": 16.094,
+          "bias_kcal": 13.476
+        },
+        "weee_cardio_v1": {
+          "mae_kcal": 6.592,
+          "rmse_kcal": 8.271,
+          "bias_kcal": 0.55
+        }
+      }
+    },
+    {
+      "activity": "Running",
+      "bouts": 16,
+      "participants": 12,
+      "models": {
+        "bundled_duration_only": {
+          "mae_kcal": 12.331,
+          "rmse_kcal": 13.7,
+          "bias_kcal": 10.509
+        },
+        "generic_cardio": {
+          "mae_kcal": 11.104,
+          "rmse_kcal": 13.595,
+          "bias_kcal": 7.94
+        },
+        "weee_cardio_v1": {
+          "mae_kcal": 10.071,
+          "rmse_kcal": 12.467,
+          "bias_kcal": 0.644
+        }
+      }
+    }
+  ],
+  "by_duration": [
+    {
+      "duration": "3 to under 5 minutes",
+      "bouts": 15,
+      "participants": 9,
+      "models": {
+        "bundled_duration_only": {
+          "mae_kcal": 13.608,
+          "rmse_kcal": 16.268,
+          "bias_kcal": 12.767
+        },
+        "generic_cardio": {
+          "mae_kcal": 9.755,
+          "rmse_kcal": 11.06,
+          "bias_kcal": 5.72
+        },
+        "weee_cardio_v1": {
+          "mae_kcal": 9.334,
+          "rmse_kcal": 11.66,
+          "bias_kcal": -3.871
+        }
+      }
+    },
+    {
+      "duration": "5 minutes",
+      "bouts": 32,
+      "participants": 14,
+      "models": {
+        "bundled_duration_only": {
+          "mae_kcal": 20.823,
+          "rmse_kcal": 22.504,
+          "bias_kcal": 20.306
+        },
+        "generic_cardio": {
+          "mae_kcal": 14.64,
+          "rmse_kcal": 16.911,
+          "bias_kcal": 14.344
+        },
+        "weee_cardio_v1": {
+          "mae_kcal": 7.047,
+          "rmse_kcal": 8.959,
+          "bias_kcal": 2.669
+        }
+      }
+    }
+  ]
+}
