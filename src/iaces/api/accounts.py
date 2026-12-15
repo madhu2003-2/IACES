@@ -12,6 +12,7 @@ from uuid import uuid4
 from flask import Blueprint, Flask, current_app, g, jsonify, request
 from werkzeug.security import check_password_hash, generate_password_hash
 
+from iaces.config import MAX_PASSWORD_LENGTH, MIN_PASSWORD_LENGTH
 from iaces.database import _connect_sqlite, get_fitness_profile, get_linked_history
 from iaces.tracker_records import export_records
 
@@ -70,6 +71,8 @@ def _private_response(response):
 def _require_account():
     if request.endpoint in {None, "api.health", "accounts.register", "accounts.login"}:
         return None
+    if g.get("guest_history"):
+        return None
     scheme, _, token = request.headers.get("Authorization", "").partition(" ")
     if scheme.lower() != "bearer" or not re.fullmatch(r"[A-Za-z0-9_-]{43}", token):
         return _error("Sign in to access private history.", 401)
@@ -96,7 +99,7 @@ def _credentials():
     password = payload.get("password")
     return (
         username.strip().lower() if isinstance(username, str) else "",
-        password if isinstance(password, str) and len(password) <= 128 else "",
+        password if isinstance(password, str) and len(password) <= MAX_PASSWORD_LENGTH else "",
     )
 
 
@@ -128,8 +131,8 @@ def register():
     username, password = _credentials()
     if not re.fullmatch(r"[a-z0-9][a-z0-9_.-]{2,39}", username):
         return _error("Use 3–40 letters, digits, dots, hyphens or underscores. Start with a letter or digit.", 400)
-    if not 12 <= len(password) <= 128:
-        return _error("Use a password of 12–128 characters.", 400)
+    if not MIN_PASSWORD_LENGTH <= len(password) <= MAX_PASSWORD_LENGTH:
+        return _error(f"Use a password of {MIN_PASSWORD_LENGTH}–{MAX_PASSWORD_LENGTH} characters.", 400)
     if not _allow_attempt("registration", 30, 3600):
         return _error("Too many registrations. Try again later.", 429)
     password_hash = generate_password_hash(password)
@@ -197,7 +200,7 @@ def export():
 def delete():
     payload = request.get_json(silent=True)
     password = payload.get("password") if isinstance(payload, dict) else None
-    if not isinstance(password, str) or not 1 <= len(password) <= 128:
+    if not isinstance(password, str) or not 1 <= len(password) <= MAX_PASSWORD_LENGTH:
         return _error("Enter your current password to delete the account.", 400)
     if not _allow_attempt(f"delete:{g.account['user_id']}", 5, 900):
         return _error("Too many password attempts. Try again later.", 429)

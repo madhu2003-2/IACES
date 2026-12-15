@@ -12,6 +12,7 @@ from streamlit.testing.v1 import AppTest
 
 from iaces.api.app import create_app
 from iaces import database
+from iaces.browser_history import SESSION_HEADER, new_browser_history
 import test_tracker_workflow as tracker
 
 PASSWORD = "test-only passphrase"
@@ -116,7 +117,7 @@ class AccountChecks(TestCase):
         replacement = self.register("alex")
         self.assertEqual(self.client.get("/account/export", headers=replacement).json["goals"], [])
 
-    def test_dashboard_create_account_sign_in_and_sign_out(self):
+    def mock_dashboard_requests(self):
         def bridge(method, url, **kwargs):
             response = self.client.open(urlsplit(url).path, method=method, headers=kwargs.get("headers"),
                                         query_string=kwargs.get("params"), json=kwargs.get("json"))
@@ -126,7 +127,62 @@ class AccountChecks(TestCase):
             result.headers["Content-Type"] = response.content_type
             return result
 
-        with patch("requests.request", side_effect=bridge):
+        return patch("requests.request", side_effect=bridge)
+
+    def test_guest_history_is_isolated_from_accounts_and_other_guests(self):
+        root = Path(self.folder.name) / "browser-history"
+        root.mkdir()
+        with (
+            patch.dict(os.environ, {"IACES_HOSTED_SESSION_DIR": str(root)}),
+            patch.object(database, "DATABASE_ENABLED", False),
+            new_browser_history(str(root)) as first,
+            new_browser_history(str(root)) as second,
+        ):
+            self.client = create_app().test_client()
+            account = self.register("alex")
+            guest = {SESSION_HEADER: Path(first).name}
+            other_guest = {SESSION_HEADER: Path(second).name}
+            name = {"user_name": "alex"}
+
+            private = self.client.put("/fitness-profile", headers=account, json=tracker.GOAL)
+            self.assertEqual(private.status_code, 200, private.json)
+            self.assertIsNone(self.client.get("/fitness-profile", query_string=name, headers=guest).json["profile"])
+            saved = self.client.put("/fitness-profile", headers=guest,
+                                    json=tracker.GOAL | name | {"starting_weight_kg": 75})
+            self.assertEqual(saved.status_code, 200, saved.json)
+            self.assertEqual(self.client.get("/fitness-profile", query_string=name, headers=guest)
+                             .json["profile"]["starting_weight_kg"], 75)
+            self.assertEqual(self.client.get("/fitness-profile", query_string=name, headers=guest | account)
+                             .json["profile"]["starting_weight_kg"], 70)
+            self.assertIsNone(self.client.get("/fitness-profile", query_string=name, headers=other_guest).json["profile"])
+            self.assertEqual(self.client.get("/account/export", headers=guest).status_code, 401)
+            self.assertEqual(self.client.get("/history", headers=guest | {"Authorization": "Bearer invalid"})
+                             .status_code, 401)
+            self.assertEqual(self.client.get("/history", headers={SESSION_HEADER: "missing"}).status_code, 403)
+            self.assertEqual(self.client.get("/history").status_code, 401)
+
+    def test_dashboard_guest_can_leave_for_sign_in(self):
+        root = Path(self.folder.name) / "browser-history"
+        root.mkdir()
+        with patch.dict(os.environ, {"IACES_HOSTED_SESSION_DIR": str(root)}), self.mock_dashboard_requests():
+            self.client = create_app().test_client()
+            app = AppTest.from_file(str(tracker.APP), default_timeout=45).run()
+            next(item for item in app.button if item.label == "Continue as guest").click().run()
+            self.assertFalse(app.exception)
+            self.assertFalse(app.error)
+            self.assertTrue(app.tabs)
+            self.assertEqual(app.session_state["_account_name"], "Guest")
+            self.assertFalse(any(item.label == "Sign out" for item in app.button))
+
+            next(item for item in app.button if item.label == "Leave guest session").click().run()
+            self.assertFalse(app.exception)
+            self.assertFalse(app.tabs)
+            self.assertNotIn("_account_name", app.session_state)
+            self.assertTrue(any(item.label == "Sign in" for item in app.button))
+            self.assertFalse(list(root.iterdir()))
+
+    def test_dashboard_create_account_sign_in_and_sign_out(self):
+        with self.mock_dashboard_requests():
             app = AppTest.from_file(str(tracker.APP), default_timeout=45).run()
             self.assertFalse(app.exception)
             self.assertFalse(app.tabs)
@@ -135,12 +191,12 @@ class AccountChecks(TestCase):
             app.run()
             self.assertFalse(any(item.label == "Sign in" for item in app.button))
             next(item for item in app.text_input if item.label == "Username").set_value("alex")
-            next(item for item in app.text_input if item.label == "Password").set_value("short")
+            next(item for item in app.text_input if item.label == "Password").set_value("four")
             next(item for item in app.button if item.label == "Create account").click().run()
-            self.assertEqual(app.error[0].value, "Use a password of 12–128 characters.")
+            self.assertEqual(app.error[0].value, "Use a password of 5–128 characters.")
 
             next(item for item in app.text_input if item.label == "Username").set_value("alex")
-            next(item for item in app.text_input if item.label == "Password").set_value(PASSWORD)
+            next(item for item in app.text_input if item.label == "Password").set_value("short")
             next(item for item in app.button if item.label == "Create account").click().run()
             self.assertFalse(app.exception)
             self.assertFalse(app.error)
@@ -150,7 +206,7 @@ class AccountChecks(TestCase):
             self.assertFalse(app.tabs)
             self.assertFalse(any(item.label == "Create account" for item in app.button))
             next(item for item in app.text_input if item.label == "Username").set_value("alex")
-            next(item for item in app.text_input if item.label == "Password").set_value(PASSWORD)
+            next(item for item in app.text_input if item.label == "Password").set_value("short")
             next(item for item in app.button if item.label == "Sign in").click().run()
             self.assertFalse(app.exception)
             self.assertFalse(app.error)

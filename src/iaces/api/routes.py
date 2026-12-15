@@ -42,7 +42,8 @@ api = Blueprint("api", __name__)
 
 
 def _history_enabled():
-    return DATABASE_ENABLED or current_app.config.get("ACCOUNT_DATABASE") is not None
+    return (DATABASE_ENABLED or current_app.config.get("ACCOUNT_DATABASE") is not None
+            or g.get("workout_database_path") is not None)
 
 
 def _tracker_name():

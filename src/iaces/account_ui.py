@@ -1,11 +1,14 @@
-"""Streamlit sign-in and controls for private history."""
+"""Streamlit sign-in and controls for private and guest history."""
 
 import json
+from pathlib import Path
 
 import requests
 import streamlit as st
 
 from iaces.api_client import APIResponseError, read_api_json
+from iaces.browser_history import SESSION_HEADER, new_browser_history
+from iaces.config import MAX_PASSWORD_LENGTH, MIN_PASSWORD_LENGTH
 
 
 def _send(base, path, *, headers=None, method="GET", **kwargs):
@@ -17,18 +20,39 @@ def _send(base, path, *, headers=None, method="GET", **kwargs):
 
 
 def _clear_session():
-    # Tracker forms, cached history, exports, and chat belong to the account that loaded them.
+    if guest := st.session_state.get("_guest_session"):
+        guest["directory"].cleanup()
+    # Tracker forms, cached history, exports, and chat belong to the session that loaded them.
     for key in tuple(st.session_state):
         del st.session_state[key]
 
 
-def render_account(base):
+def render_account(base, *, session_root=""):
     session = st.session_state.get("_account_session")
-    if session and session["base"] != base:
+    guest_session = st.session_state.get("_guest_session")
+    active_session = session or guest_session
+    if active_session and active_session["base"] != base:
         _clear_session()
         st.rerun()
+    if guest_session:
+        st.session_state["_account_name"] = "Guest"
+        with st.sidebar:
+            st.subheader("Guest session")
+            st.caption("Guest history is temporary. Download any records you want to keep before leaving.")
+            if st.button("Leave guest session"):
+                _clear_session()
+                st.rerun()
+        return {SESSION_HEADER: Path(guest_session["directory"].name).name}
+
     if not session:
         st.subheader("Private history")
+        if session_root:
+            if st.button("Continue as guest"):
+                directory = new_browser_history(session_root)
+                _clear_session()
+                st.session_state["_guest_session"] = {"directory": directory, "base": base}
+                st.rerun()
+            st.caption("Guests can try the tracker with temporary history.")
         action = st.segmented_control(
             "Account action", ("Sign in", "Create account"), default="Sign in",
             required=True, label_visibility="collapsed", key="account_action",
@@ -38,7 +62,7 @@ def render_account(base):
             st.caption(
                 "Choose a username of 3–40 characters. Start with a letter or digit. "
                 "You can also use dots, hyphens, or underscores. "
-                "Your password must be 12–128 characters."
+                f"Your password must be {MIN_PASSWORD_LENGTH}–{MAX_PASSWORD_LENGTH} characters."
             )
         else:
             st.caption("Use your FitPredict username. First visit? Select **Create account** above.")
@@ -46,7 +70,7 @@ def render_account(base):
         with st.form("account_register" if creating else "account_login", clear_on_submit=True):
             username = st.text_input("Username", max_chars=40, autocomplete="username")
             password = st.text_input(
-                "Password", type="password", max_chars=128,
+                "Password", type="password", max_chars=MAX_PASSWORD_LENGTH,
                 autocomplete="new-password" if creating else "current-password",
             )
             submit = st.form_submit_button(action, type="primary")
@@ -91,7 +115,7 @@ def render_account(base):
                 st.download_button("Download history", export, file_name="fitpredict-history.json",
                                    mime="application/json", on_click="ignore")
             with st.form("account_delete", clear_on_submit=True):
-                password = st.text_input("Confirm password", type="password", max_chars=128)
+                password = st.text_input("Confirm password", type="password", max_chars=MAX_PASSWORD_LENGTH)
                 confirmed = st.checkbox("Delete my account and saved history")
                 delete = st.form_submit_button("Delete account")
             if delete and confirmed:

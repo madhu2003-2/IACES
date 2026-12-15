@@ -11,6 +11,9 @@ from dotenv import load_dotenv
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 load_dotenv(PROJECT_ROOT / ".env")
 
+MIN_PASSWORD_LENGTH = 5
+MAX_PASSWORD_LENGTH = 128
+
 
 def configured_path(variable: str, default: str) -> Path:
     """Resolve a configured path relative to the project root when needed."""

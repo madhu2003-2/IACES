@@ -4,13 +4,13 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
-from tempfile import TemporaryDirectory
 
 import requests
 import streamlit as st
 from dotenv import load_dotenv
 from iaces.account_ui import render_account
 from iaces.api_client import APIResponseError, default_api_url, read_api_json, validate_health
+from iaces.browser_history import SESSION_HEADER, new_browser_history
 from iaces.dashboard import render_dashboard
 
 st.set_page_config(page_title="FitPredict AI", page_icon=":material/monitoring:", layout="wide")
@@ -18,12 +18,13 @@ st.set_page_config(page_title="FitPredict AI", page_icon=":material/monitoring:"
 load_dotenv(Path(__file__).resolve().parents[1] / ".env")
 api_url = default_api_url()
 account_mode = bool(os.getenv("IACES_ACCOUNT_DATABASE", "").strip())
-hosted_sessions = None if account_mode else os.getenv("IACES_HOSTED_SESSION_DIR")
+session_root = os.getenv("IACES_HOSTED_SESSION_DIR", "").strip()
+demo_mode = bool(session_root) and not account_mode
 api_headers = {}
-if hosted_sessions:
+if demo_mode:
     if "_history_directory" not in st.session_state:
-        st.session_state["_history_directory"] = TemporaryDirectory(prefix="session-", dir=hosted_sessions)
-    api_headers["X-IACES-Session"] = Path(st.session_state["_history_directory"].name).name
+        st.session_state["_history_directory"] = new_browser_history(session_root)
+    api_headers[SESSION_HEADER] = Path(st.session_state["_history_directory"].name).name
 
 with st.container(border=True):
     intro, photo = st.columns([4, 6], vertical_alignment="center")
@@ -38,7 +39,7 @@ with st.container(border=True):
 
 with st.sidebar:
     st.subheader("Connection")
-    if hosted_sessions:
+    if demo_mode:
         st.caption("Demo history belongs to this browser session. Download your progress before leaving.")
     elif not account_mode:
         api_url = st.text_input("Flask API address", value=api_url, key="iaces_api_url").strip().rstrip("/")
@@ -59,7 +60,7 @@ with st.sidebar:
     st.caption("Choose **Light** or **Dark** under **Theme** in the top-right menu.")
 
 if account_mode:
-    api_headers = render_account(api_url)
+    api_headers = render_account(api_url, session_root=session_root)
     if api_headers is None:
         st.stop()
 elif st.session_state.get("_tracker_backend") != api_url:

@@ -207,7 +207,7 @@ def _ensure_tracker_columns(connection, mysql=False):
 
 
 def _connect():
-    if not DATABASE_ENABLED and not (has_request_context() and getattr(g, "account", None)):
+    if not DATABASE_ENABLED and not (has_request_context() and g.get("workout_database_path") is not None):
         raise DatabaseDisabledError("Set DATABASE_ENABLED=true in .env to enable history.")
     if DATABASE_BACKEND == "sqlite":
         return _connect_sqlite()
