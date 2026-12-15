@@ -1,5 +1,7 @@
 # FitPredict AI — IACES
 
+[Open the live FitPredict AI app on Railway](https://iaces-fitpredict-production.up.railway.app/)
+
 FitPredict AI is an end-to-end machine-learning application for workout calorie estimation and fitness progress tracking. A Streamlit dashboard sends validated requests to a Flask API, which calls a saved Scikit-learn pipeline. SQLite or MySQL stores workout history, goal profiles, dated progress entries, and food logs. The app also exposes model evaluation metrics and global feature importance for transparency.
 
 Adult Daily check-in estimates workout calories using activity type, body weight, average workout heart rate, duration, and age. The standalone `/calories` endpoint serves the experimental model trained on three CSVs with 19,837 sessions. The bundled artifact estimates about 8.44 kcal per minute, and its measured errors vary substantially by dataset. [Read both methods in the model card](docs/model_card.md).
