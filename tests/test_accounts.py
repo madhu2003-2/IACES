@@ -121,6 +121,50 @@ class AccountChecks(TestCase):
         replacement = self.register_and_sign_in("alex")
         self.assertEqual(self.client.get("/account/export", headers=replacement).json["goals"], [])
 
+    def test_recovery_code_rotation_and_reset_preserve_history(self):
+        credentials = {"username": "alex", "password": PASSWORD}
+        self.assertEqual(self.client.post("/account/register", json=credentials).status_code, 201)
+        login = self.client.post("/account/login", json=credentials)
+        original_code = login.json["recovery_code"]
+        headers = {"Authorization": f"Bearer {login.json['token']}"}
+        other_login = self.client.post("/account/login", json=credentials)
+        self.assertNotIn("recovery_code", other_login.json)
+        other_headers = {"Authorization": f"Bearer {other_login.json['token']}"}
+        self.assertEqual(self.client.put("/fitness-profile", headers=headers, json=tracker.GOAL).status_code, 200)
+        self.assertEqual(self.client.post("/account/recovery-code", json=credentials).status_code, 401)
+        self.assertEqual(self.client.post("/account/recovery-code", headers=headers,
+                                          json={"password": "incorrect"}).status_code, 403)
+
+        replaced = self.client.post("/account/recovery-code", headers=headers, json=credentials)
+        code = replaced.json["recovery_code"]
+        self.assertNotEqual(code, original_code)
+        self.assertEqual(replaced.headers["Cache-Control"], "no-store")
+        with closing(database._connect_sqlite(Path(os.environ["IACES_ACCOUNT_DATABASE"]))) as connection:
+            stored = connection.execute("SELECT code_hash FROM account_recovery_codes").fetchone()[0]
+            self.assertNotIn(code.replace("-", ""), stored)
+
+        reset_path = "/account/reset-password"
+        reset = credentials | {"password": "updated password", "recovery_code": code}
+        superseded = self.client.post(reset_path, json=reset | {"recovery_code": original_code})
+        unknown = self.client.post(reset_path, json=reset | {"username": "unknown"})
+        self.assertEqual(superseded.status_code, 401)
+        self.assertEqual(unknown.status_code, 401)
+        self.assertEqual(superseded.json, unknown.json)
+        self.assertEqual(self.client.post(reset_path, json=reset | {"password": "1234"}).status_code, 400)
+        recovered = self.client.post(reset_path, json=reset | {"recovery_code": code.upper().replace("-", "")})
+        self.assertEqual(recovered.status_code, 200)
+        self.assertEqual(recovered.json, {"success": True, "username": "alex"})
+        for revoked in (headers, other_headers):
+            self.assertEqual(self.client.get("/account", headers=revoked).status_code, 401)
+        self.assertEqual(self.client.post(reset_path, json=reset).status_code, 401)
+        self.assertEqual(self.client.post("/account/login", json=credentials).status_code, 401)
+
+        login = create_app().test_client().post("/account/login", json=credentials | {"password": reset["password"]})
+        self.assertNotEqual(login.json["recovery_code"], code)
+        new_headers = {"Authorization": f"Bearer {login.json['token']}"}
+        saved = self.client.get("/account/export", headers=new_headers)
+        self.assertEqual(len(saved.json["goals"]), 1)
+
     def mock_dashboard_requests(self):
         def bridge(method, url, **kwargs):
             response = self.client.open(urlsplit(url).path, method=method, headers=kwargs.get("headers"),
@@ -185,7 +229,7 @@ class AccountChecks(TestCase):
             self.assertTrue(any(item.label == "Sign in" for item in app.button))
             self.assertFalse(list(root.iterdir()))
 
-    def test_dashboard_create_account_sign_in_and_sign_out(self):
+    def test_dashboard_create_account_sign_in_and_recover_password(self):
         with self.mock_dashboard_requests():
             app = AppTest.from_file(str(tracker.APP), default_timeout=45).run()
             self.assertFalse(app.exception)
@@ -218,6 +262,32 @@ class AccountChecks(TestCase):
             self.assertFalse(app.exception)
             self.assertFalse(app.error)
             self.assertTrue(app.tabs)
+            code = app.session_state["_new_recovery_code"]
+            next(item for item in app.button if item.label == "I saved my recovery code").click().run()
+            self.assertNotIn("_new_recovery_code", app.session_state)
             next(item for item in app.button if item.label == "Sign out").click().run()
             self.assertFalse(app.exception)
             self.assertFalse(app.tabs)
+
+            app.segmented_control(key="account_action").set_value("Forgot password").run()
+            reset_fields = {
+                "Username": "alex",
+                "Recovery code": code,
+                "New password": "replacement",
+                "Confirm new password": "replacement",
+            }
+            for field in app.text_input:
+                if field.label in reset_fields:
+                    field.set_value(reset_fields[field.label])
+            next(item for item in app.button if item.label == "Reset password").click().run()
+            self.assertFalse(app.exception)
+            self.assertFalse(app.error)
+            self.assertFalse(app.tabs)
+            self.assertEqual(app.success[0].value, "Password reset successfully. Sign in with your new password.")
+            self.assertEqual(app.text_input(key="account_login_username").value, "alex")
+            next(item for item in app.text_input if item.label == "Password").set_value("replacement")
+            next(item for item in app.button if item.label == "Sign in").click().run()
+            self.assertFalse(app.exception)
+            self.assertFalse(app.error, [item.value for item in app.error])
+            self.assertTrue(app.tabs)
+            self.assertNotEqual(app.session_state["_new_recovery_code"], code)

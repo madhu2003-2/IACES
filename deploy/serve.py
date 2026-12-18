@@ -12,9 +12,9 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def run(session_root):
+    os.environ.setdefault("DATABASE_BACKEND", "sqlite")
     os.environ.update(
         DATABASE_ENABLED="true",
-        DATABASE_BACKEND="sqlite",
         FITPREDICT_MODEL_PATH=str(ROOT / "deploy/workout.joblib"),
         FITPREDICT_MANIFEST_PATH=str(ROOT / "deploy/workout_manifest.json"),
         IACES_HOSTED_SESSION_DIR=str(session_root),
@@ -25,6 +25,13 @@ def run(session_root):
     from streamlit.web import cli
 
     load_model()
+    if source := os.getenv("IACES_MYSQL_MIGRATION_SOURCE", "").strip():
+        from migrate_accounts_mysql import migrate
+
+        account_database = os.getenv("IACES_ACCOUNT_DATABASE", "").strip()
+        if os.environ["DATABASE_BACKEND"] != "mysql" or not account_database.startswith("mysql:"):
+            raise ValueError("The account migration requires MySQL account mode.")
+        migrate(Path(source), account_database.removeprefix("mysql:"))
     app = create_app()
 
     server = create_server(app, host="127.0.0.1", port=0)

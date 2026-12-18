@@ -27,6 +27,30 @@ def _clear_session():
         del st.session_state[key]
 
 
+def _render_password_reset(base):
+    st.caption("Use the one-time recovery code you saved from your account.")
+    with st.form("account_reset", clear_on_submit=True):
+        username = st.text_input("Username", max_chars=40, autocomplete="username", key="account_reset_username")
+        code = st.text_input("Recovery code", type="password", max_chars=35, autocomplete="off")
+        password = st.text_input("New password", type="password", max_chars=MAX_PASSWORD_LENGTH,
+                                 autocomplete="new-password")
+        confirmation = st.text_input("Confirm new password", type="password", max_chars=MAX_PASSWORD_LENGTH,
+                                     autocomplete="new-password")
+        submit = st.form_submit_button("Reset password", type="primary")
+    if not submit:
+        return
+    if password != confirmation:
+        st.error("The new passwords do not match.")
+        return
+    _, result = _send(base, "/account/reset-password", method="POST",
+                      json={"username": username, "recovery_code": code, "password": password})
+    if result.get("success"):
+        _clear_session()
+        st.session_state["_reset_username"] = result["username"]
+        st.rerun()
+    st.error(result.get("error", "Could not reset your password."))
+
+
 def render_account(base, *, session_root=""):
     session = st.session_state.get("_account_session")
     guest_session = st.session_state.get("_guest_session")
@@ -47,8 +71,11 @@ def render_account(base, *, session_root=""):
     if not session:
         st.subheader("Private history")
         if registered_username := st.session_state.pop("_registered_username", None):
-            st.session_state["account_login_username"] = registered_username
+            st.session_state["_prefilled_login_username"] = registered_username
             st.success("Account created successfully. Sign in to open your account.")
+        if reset_username := st.session_state.pop("_reset_username", None):
+            st.session_state["_prefilled_login_username"] = reset_username
+            st.success("Password reset successfully. Sign in with your new password.")
         if session_root:
             if st.button("Continue as guest"):
                 directory = new_browser_history(session_root)
@@ -57,9 +84,12 @@ def render_account(base, *, session_root=""):
                 st.rerun()
             st.caption("Guests can try the tracker with temporary history.")
         action = st.segmented_control(
-            "Account action", ("Sign in", "Create account"), default="Sign in",
+            "Account action", ("Sign in", "Create account", "Forgot password"), default="Sign in",
             required=True, label_visibility="collapsed", key="account_action",
         )
+        if action == "Forgot password":
+            _render_password_reset(base)
+            return None
         creating = action == "Create account"
         if creating:
             st.caption(
@@ -74,6 +104,7 @@ def render_account(base, *, session_root=""):
             username = st.text_input(
                 "Username", max_chars=40, autocomplete="username",
                 key="account_register_username" if creating else "account_login_username",
+                value="" if creating else st.session_state.get("_prefilled_login_username", ""),
             )
             password = st.text_input(
                 "Password", type="password", max_chars=MAX_PASSWORD_LENGTH,
@@ -89,6 +120,8 @@ def render_account(base, *, session_root=""):
                     st.session_state["_registered_username"] = result["username"]
                 else:
                     st.session_state["_account_session"] = {"token": result["token"], "base": base}
+                    if code := result.get("recovery_code"):
+                        st.session_state["_new_recovery_code"] = code
                 st.rerun()
             st.error(result.get("error", f"{action} failed. Try again."))
         return None
@@ -112,6 +145,19 @@ def render_account(base, *, session_root=""):
                 _clear_session()
                 st.rerun()
             st.error(reply.get("error", "Could not sign out."))
+        with st.expander("Recovery code"):
+            st.caption("Save a new code if you lost the previous one. Generating a code replaces the previous one.")
+            with st.form("account_recovery_code", clear_on_submit=True):
+                password = st.text_input("Current password", type="password", max_chars=MAX_PASSWORD_LENGTH,
+                                         autocomplete="current-password")
+                replace = st.form_submit_button("Generate recovery code")
+            if replace:
+                _, reply = _send(base, "/account/recovery-code", headers=headers, method="POST",
+                                 json={"password": password})
+                if reply.get("success"):
+                    st.session_state["_new_recovery_code"] = reply["recovery_code"]
+                else:
+                    st.error(reply.get("error", "Could not generate a recovery code."))
         with st.expander("Export and delete account"):
             if st.button("Prepare history export"):
                 st.session_state.pop("_account_export", None)
@@ -135,4 +181,12 @@ def render_account(base, *, session_root=""):
                 st.error(reply.get("error", "Could not delete the account."))
             elif delete:
                 st.error("Confirm that you want to delete your account and history.")
+    if code := st.session_state.get("_new_recovery_code"):
+        with st.container(border=True):
+            st.subheader("Save your recovery code")
+            st.write("Keep this code in a password manager or another private place. You can use it once to reset your password.")
+            st.code(code, language=None)
+            if st.button("I saved my recovery code"):
+                del st.session_state["_new_recovery_code"]
+                st.rerun()
     return headers

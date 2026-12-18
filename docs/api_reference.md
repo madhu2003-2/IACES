@@ -4,18 +4,22 @@ The default URL for local development is `http://127.0.0.1:5001`.
 
 ## Private accounts
 
-Set `IACES_ACCOUNT_DATABASE` to a separate SQLite file to enable account mode. `POST /account/register` accepts `username` and `password` and returns HTTP 201 with the username. Passwords must contain 5–128 characters at registration. To obtain a bearer token, sign in separately with the same credentials at `POST /account/login`. Login attempts are rate limited. The token expires after seven days and should be kept outside logs and URLs.
+Set `IACES_ACCOUNT_DATABASE` to a separate SQLite file or use `mysql:fitpredict_ai` with MySQL enabled. `POST /account/register` accepts `username` and `password` and returns HTTP 201 with the username. Passwords must contain 5–128 characters at registration. To obtain a bearer token, sign in separately with the same credentials at `POST /account/login`. Login attempts are rate limited. The token expires after seven days and should be kept outside logs and URLs.
 
-Send `Authorization: Bearer <token>` to the API in account mode. Health, registration, and login are public. The server derives tracker ownership from the authenticated account. The `user_name` fields in tracker examples apply to local nickname mode and can be omitted when signed in.
+Send `Authorization: Bearer <token>` to the API in account mode. Health, registration, login, and password reset are public. The server derives tracker ownership from the authenticated account. The `user_name` fields in tracker examples apply to local nickname mode and can be omitted when signed in.
 
-The hosted dashboard and combined local launcher can also open a guest session. Guests can use the tracker with a temporary SQLite file for their browser session. Account export, deletion, and other account controls require a signed-in account.
+The hosted dashboard and the SQLite account mode of the combined launcher can open a guest session. Guests can use the tracker with a temporary SQLite file for their browser session. Account export, deletion, and other account controls require a signed-in account.
 
 | Method and path | Result |
 |---|---|
 | `GET /account` | Current username |
 | `POST /account/logout` | Revoke the current session |
+| `POST /account/recovery-code` | Replace the account's recovery code. Send the current `password` with the bearer token. Save the returned `recovery_code` privately. |
+| `POST /account/reset-password` | Send `username`, the saved `recovery_code`, and the new `password`. A successful reset consumes the code, revokes all sessions, and keeps the account and its records. |
 | `GET /account/export` | JSON attachment with the account's profile, goal history, check-ins, workout estimates, food logs, workout plans, completed workouts, strength entries, saved meals, and body-fat entries |
 | `DELETE /account` | Remove the account and its saved records and revoke all sessions. Send the current `password` in the JSON body. |
+
+`POST /account/login` includes `recovery_code` when the account has no unused code. The user can save it at first sign-in or after a successful reset. Store the code outside logs and URLs. Password reset and replacement attempts are rate limited.
 
 ## `POST /fitness-assessment`
 

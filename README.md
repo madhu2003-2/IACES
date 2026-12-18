@@ -31,7 +31,19 @@ IACES_ACCOUNT_DATABASE=database/accounts.sqlite3
 
 Private mode starts with a separate SQLite file. Existing local history remains available in the original database by clearing `IACES_ACCOUNT_DATABASE`. Chat remains scoped to the current browser session.
 
-For hosted accounts, set `IACES_ACCOUNT_DATABASE` to an absolute path on a persistent volume and run a single service instance. On Render, choose a paid web service with a [persistent disk](https://render.com/docs/disks). The free Blueprint serves the temporary session demo. Account deletion removes records from the active database. Existing backups follow the operator's retention policy.
+Save the one-time recovery code shown after your first sign-in. If you forget your password, select **Forgot password** and enter your username, saved code, and new password. The reset keeps your history and signs you out on all devices. Sign in with your new password to receive a fresh code. You can also replace your code from **Account → Recovery code** while signed in.
+
+To store private accounts in the local MySQL database, set `IACES_ACCOUNT_DATABASE=mysql:fitpredict_ai` with `DATABASE_BACKEND=mysql` and `DATABASE_ENABLED=true`. Apply `database/schema.sql` first to create the tracker tables. FitPredict creates the supporting account tables on startup using `database/accounts_mysql.sql`. A MySQL schema containing accounts requires sign-in for tracker access. Older nickname records stay in the database under their original profile IDs.
+
+For hosted SQLite accounts, set `IACES_ACCOUNT_DATABASE` to an absolute path on a persistent volume and run a single service instance. On Render, choose a paid web service with a [persistent disk](https://render.com/docs/disks). The free Blueprint serves the temporary session demo. Account deletion removes records from the active database. Existing backups follow the operator's retention policy.
+
+### Hosted MySQL on Railway
+
+Add a private MySQL service to the Railway project. Set the app's `DB_HOST`, `DB_PORT`, `DB_USER`, and `DB_PASSWORD` to references to that service's `MYSQLHOST`, `MYSQLPORT`, `MYSQLUSER`, and `MYSQLPASSWORD`. Set `DB_NAME=fitpredict_ai`, `DATABASE_BACKEND=mysql`, and `IACES_ACCOUNT_DATABASE=mysql:fitpredict_ai`.
+
+When moving an existing SQLite installation, set `IACES_MYSQL_MIGRATION_SOURCE=/data/accounts.sqlite3` on the app service. Keep the original volume mounted while the first MySQL deployment starts. The migration copies accounts and their saved history in a transaction, checks the row counts, and records completion in MySQL so a restart can safely skip the copy. For a fresh MySQL installation, apply the schema scripts to the target database instead. Guest sessions continue to use temporary SQLite files.
+
+Use `railway connect MySQL --tunnel-only` from the linked project to open an encrypted local tunnel. In Workbench, use the tunnel's local host and port with the connection details shown by the CLI. Open the `fitpredict_ai` schema and query the `accounts` table for usernames.
 
 ## Running a fresh clone
 

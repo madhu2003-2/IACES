@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import json
 import sqlite3
+from contextlib import closing
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
@@ -19,6 +20,12 @@ from iaces.config import DATABASE_BACKEND, DATABASE_ENABLED, DATABASE_PATH
 
 class DatabaseDisabledError(RuntimeError):
     """Raised when database features have not been enabled in .env."""
+
+
+def history_backend() -> str:
+    if has_request_context() and g.get("workout_database_path") is not None:
+        return "sqlite"
+    return DATABASE_BACKEND
 
 
 def tracker_feature_tables(*, mysql: bool) -> dict[str, str]:
@@ -206,21 +213,38 @@ def _ensure_tracker_columns(connection, mysql=False):
         cursor.close()
 
 
+def _connect_mysql(schema: str | None = None):
+    return mysql.connector.connect(
+        host=os.getenv("DB_HOST", "127.0.0.1"),
+        port=int(os.getenv("DB_PORT", "3306")),
+        user=os.getenv("DB_USER", "fitpredict_user"),
+        password=os.getenv("DB_PASSWORD", ""),
+        database=schema or os.getenv("DB_NAME", "fitpredict_ai"),
+        connection_timeout=4,
+    )
+
+
 def _connect():
     if not DATABASE_ENABLED and not (has_request_context() and g.get("workout_database_path") is not None):
         raise DatabaseDisabledError("Set DATABASE_ENABLED=true in .env to enable history.")
-    if DATABASE_BACKEND == "sqlite":
+    if history_backend() == "sqlite":
         return _connect_sqlite()
-    if DATABASE_BACKEND == "mysql":
-        connection = mysql.connector.connect(
-            host=os.getenv("DB_HOST", "127.0.0.1"),
-            port=int(os.getenv("DB_PORT", "3306")),
-            user=os.getenv("DB_USER", "fitpredict_user"),
-            password=os.getenv("DB_PASSWORD", ""),
-            database=os.getenv("DB_NAME", "fitpredict_ai"),
-            connection_timeout=4,
-        )
+    if history_backend() == "mysql":
+        schema = g.get("account_mysql_schema") if has_request_context() else None
+        connection = _connect_mysql(schema)
         try:
+            if not schema:
+                with closing(connection.cursor()) as cursor:
+                    try:
+                        cursor.execute("SELECT 1 FROM accounts LIMIT 0")
+                        cursor.fetchall()
+                    except mysql_connector_error as exc:
+                        if exc.errno != 1146:
+                            raise
+                    else:
+                        raise DatabaseDisabledError(
+                            "Enable private accounts to access the tracker data in this MySQL schema."
+                        )
             _ensure_mysql_goal_log(connection)
             _ensure_tracker_columns(connection, mysql=True)
         except Exception:
@@ -233,7 +257,7 @@ def _connect():
 
 def _ensure_mysql_goal_log(connection) -> None:
     """Create and backfill goal history when using the new MySQL features."""
-    if DATABASE_BACKEND != "mysql":
+    if history_backend() != "mysql":
         return
     cursor = connection.cursor()
     try:
@@ -272,7 +296,7 @@ def save_workout(values: dict[str, object], calories: float) -> None:
         user_name = values.get("user_name")
         user_id = _ensure_user_id(cursor, str(user_name)) if user_name else None
 
-        placeholder = "?" if DATABASE_BACKEND == "sqlite" else "%s"
+        placeholder = "?" if history_backend() == "sqlite" else "%s"
         cursor.execute(
             """INSERT INTO workout_sessions
                (user_id, age, gender, weight_kg, duration_minutes, heart_rate_bpm,
@@ -298,7 +322,7 @@ def get_workouts(user_name: str | None = None, limit: int = 200) -> list[dict[st
     connection = _connect()
     cursor = (
         connection.cursor()
-        if DATABASE_BACKEND == "sqlite"
+        if history_backend() == "sqlite"
         else connection.cursor(dictionary=True)
     )
     try:
@@ -309,13 +333,13 @@ def get_workouts(user_name: str | None = None, limit: int = 200) -> list[dict[st
                    LEFT JOIN users AS u ON u.user_id = ws.user_id"""
         parameters: list[object] = []
         if user_name:
-            query += " WHERE u.display_name = ?" if DATABASE_BACKEND == "sqlite" else " WHERE u.display_name = %s"
+            query += " WHERE u.display_name = ?" if history_backend() == "sqlite" else " WHERE u.display_name = %s"
             parameters.append(user_name)
-        query += " ORDER BY ws.created_at DESC LIMIT ?" if DATABASE_BACKEND == "sqlite" else " ORDER BY ws.created_at DESC LIMIT %s"
+        query += " ORDER BY ws.created_at DESC LIMIT ?" if history_backend() == "sqlite" else " ORDER BY ws.created_at DESC LIMIT %s"
         parameters.append(limit)
         cursor.execute(query, tuple(parameters))
         rows = cursor.fetchall()
-        if DATABASE_BACKEND == "sqlite":
+        if history_backend() == "sqlite":
             return [_serialize_database_row(row) for row in rows]
         result = []
         for row in rows:
@@ -331,7 +355,7 @@ def get_workouts(user_name: str | None = None, limit: int = 200) -> list[dict[st
 def _ensure_user_id(cursor, user_name: str) -> int:
     if has_request_context() and (account := getattr(g, "account", None)):
         return account["user_id"]
-    if DATABASE_BACKEND == "mysql":
+    if history_backend() == "mysql":
         # The upsert locks this user's row until commit, including concurrent saves.
         cursor.execute(
             "INSERT INTO users (display_name) VALUES (%s) "
@@ -378,7 +402,7 @@ def save_fitness_profile(values: dict[str, object]) -> dict[str, Any]:
     connection = _connect()
     cursor = connection.cursor()
     try:
-        if DATABASE_BACKEND == "sqlite":
+        if history_backend() == "sqlite":
             cursor.execute("BEGIN IMMEDIATE")
         user_name = str(values["user_name"]).strip()
         user_id = _ensure_user_id(cursor, user_name)
@@ -387,7 +411,7 @@ def save_fitness_profile(values: dict[str, object]) -> dict[str, Any]:
         plan_json = json.dumps(values["plan"], sort_keys=True) if values.get("plan") else None
         fields = {**values, "plan_json": plan_json}
         parameters = tuple(fields[column] for column in columns)
-        placeholder = "?" if DATABASE_BACKEND == "sqlite" else "%s"
+        placeholder = "?" if history_backend() == "sqlite" else "%s"
         placeholders = ", ".join([placeholder] * len(columns))
         field_list = ", ".join(columns)
         now = datetime.now(timezone(timedelta(hours=5, minutes=30))).replace(tzinfo=None, microsecond=0)
@@ -407,7 +431,7 @@ def save_fitness_profile(values: dict[str, object]) -> dict[str, Any]:
             previous = _serialize_database_row(dict(zip(columns, existing[0][1:])))
             action = "unchanged" if previous == {key: fields[key] for key in columns} else "updated"
         update_list = ", ".join(f"{column} = excluded.{column}" for column in columns)
-        if DATABASE_BACKEND == "sqlite":
+        if history_backend() == "sqlite":
             sql = (
                 f"INSERT INTO fitness_profiles (user_id, {field_list}, created_at, updated_at) "
                 f"VALUES (?, {placeholders}, ?, ?) "
@@ -468,10 +492,10 @@ def get_fitness_profile(user_name: str) -> dict[str, Any] | None:
     connection = _connect()
     cursor = (
         connection.cursor()
-        if DATABASE_BACKEND == "sqlite"
+        if history_backend() == "sqlite"
         else connection.cursor(dictionary=True)
     )
-    placeholder = "?" if DATABASE_BACKEND == "sqlite" else "%s"
+    placeholder = "?" if history_backend() == "sqlite" else "%s"
     try:
         cursor.execute(
             """SELECT u.user_id AS profile_id, u.display_name AS user_name, fp.goal, fp.gender, fp.age,
@@ -495,7 +519,7 @@ def save_progress_entry(values: dict[str, object]) -> dict[str, Any]:
     cursor = connection.cursor()
     try:
         user_name = str(values["user_name"])
-        placeholder = "?" if DATABASE_BACKEND == "sqlite" else "%s"
+        placeholder = "?" if history_backend() == "sqlite" else "%s"
         cursor.execute(
             """SELECT fp.user_id FROM fitness_profiles AS fp
                JOIN users AS u ON u.user_id = fp.user_id
@@ -513,7 +537,7 @@ def save_progress_entry(values: dict[str, object]) -> dict[str, Any]:
             "age", "gender", "workout_type", "heart_rate_bpm", "calorie_source",
         )
         placeholders = ", ".join([placeholder] * len(columns))
-        if DATABASE_BACKEND == "sqlite":
+        if history_backend() == "sqlite":
             updates = ", ".join(f"{column} = excluded.{column}" for column in columns)
             sql = (
                 f"INSERT INTO progress_entries (user_id, {', '.join(columns)}, created_at, updated_at) "
@@ -543,10 +567,10 @@ def get_progress_entries(
     connection = _connect()
     cursor = (
         connection.cursor()
-        if DATABASE_BACKEND == "sqlite"
+        if history_backend() == "sqlite"
         else connection.cursor(dictionary=True)
     )
-    placeholder = "?" if DATABASE_BACKEND == "sqlite" else "%s"
+    placeholder = "?" if history_backend() == "sqlite" else "%s"
     date_filter = ""
     params: list[object] = [user_name]
     if entry_date is not None:
@@ -587,7 +611,7 @@ def save_food_entry(values: dict[str, object]) -> dict[str, Any]:
 
 
 def _insert_food_entries(cursor, user_id, entries):
-    placeholder = '?' if DATABASE_BACKEND == 'sqlite' else '%s'
+    placeholder = '?' if history_backend() == 'sqlite' else '%s'
     cursor.executemany(
         'INSERT INTO food_entries '
         '(user_id, entry_date, fdc_id, food_description, amount_g, calories_kcal, protein_g, diet_type) '
@@ -602,10 +626,10 @@ def get_food_entries(user_name: str, entry_date: str) -> list[dict[str, Any]]:
     connection = _connect()
     cursor = (
         connection.cursor()
-        if DATABASE_BACKEND == "sqlite"
+        if history_backend() == "sqlite"
         else connection.cursor(dictionary=True)
     )
-    placeholder = "?" if DATABASE_BACKEND == "sqlite" else "%s"
+    placeholder = "?" if history_backend() == "sqlite" else "%s"
     try:
         cursor.execute(
             "SELECT fe.entry_id, fe.entry_date, fe.fdc_id, fe.food_description, "
@@ -625,7 +649,7 @@ def delete_food_entry(user_name: str, entry_id: int) -> bool:
     """Delete a food-log item only when it belongs to the named local profile."""
     connection = _connect()
     cursor = connection.cursor()
-    placeholder = "?" if DATABASE_BACKEND == "sqlite" else "%s"
+    placeholder = "?" if history_backend() == "sqlite" else "%s"
     try:
         cursor.execute(
             f"SELECT user_id FROM users WHERE display_name = {placeholder}",
@@ -656,8 +680,8 @@ def get_linked_history(
     except Exception:
         connection.close()
         raise
-    cursor = connection.cursor() if DATABASE_BACKEND == "sqlite" else connection.cursor(dictionary=True)
-    placeholder = "?" if DATABASE_BACKEND == "sqlite" else "%s"
+    cursor = connection.cursor() if history_backend() == "sqlite" else connection.cursor(dictionary=True)
+    placeholder = "?" if history_backend() == "sqlite" else "%s"
     filters = " WHERE u.display_name = " + placeholder if user_name else ""
     params = (user_name,) if user_name else ()
     queries = {

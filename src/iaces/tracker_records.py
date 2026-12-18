@@ -20,7 +20,7 @@ FOOD_FIELDS = ('fdc_id', 'food_description', 'amount_g', 'calories_kcal', 'prote
 
 @contextmanager
 def _tracker_cursor():
-    mysql = db.DATABASE_BACKEND == 'mysql'
+    mysql = db.history_backend() == 'mysql'
     with closing(db._connect()) as connection, closing(connection.cursor(**({'dictionary': True} if mysql else {}))) as cursor:
         if mysql:
             for table, create in db.tracker_feature_tables(mysql=True).items():
@@ -108,7 +108,7 @@ def body_fat_entries(user_name, dates=None):
 
 
 def save_body_fat_entry(user_name, entry_date, method, body_fat_percent):
-    replace = ('ON DUPLICATE KEY UPDATE body_fat_percent = ?' if db.DATABASE_BACKEND == 'mysql' else
+    replace = ('ON DUPLICATE KEY UPDATE body_fat_percent = ?' if db.history_backend() == 'mysql' else
                'ON CONFLICT (user_id, entry_date, method) DO UPDATE SET body_fat_percent = ?')
     with _tracker_cursor() as (execute, _, connection):
         user_id = _user_id(connection, user_name)
@@ -169,7 +169,7 @@ def insert_workouts(user_name, workouts, origin):
     if not workouts:
         return {'saved': 0, 'skipped': 0, 'new_records': []}
     # The unique constraint also handles concurrent imports after preview.
-    no_duplicate = ('ON DUPLICATE KEY UPDATE log_id = log_id' if db.DATABASE_BACKEND == 'mysql'
+    no_duplicate = ('ON DUPLICATE KEY UPDATE log_id = log_id' if db.history_backend() == 'mysql'
                     else 'ON CONFLICT (user_id, fingerprint) DO NOTHING')
     added = set()
     with _tracker_cursor() as (execute, cursor, connection):

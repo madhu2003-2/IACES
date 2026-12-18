@@ -15,6 +15,12 @@ from iaces.api.app import create_app
 APP = Path(__file__).resolve().parents[1] / 'frontend/streamlit_app.py'
 
 
+def setUpModule():
+    account_mode = patch.dict(os.environ, {"IACES_ACCOUNT_DATABASE": "", "IACES_HOSTED_SESSION_DIR": ""})
+    account_mode.start()
+    unittest.addModuleCleanup(account_mode.stop)
+
+
 def response(body, status=200, content_type='application/json'):
     item = requests.Response()
     item.status_code = status

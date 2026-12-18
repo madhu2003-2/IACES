@@ -6,6 +6,7 @@ from pathlib import Path
 import csv
 from io import BytesIO
 import json
+import os
 import sqlite3
 import tempfile
 import unittest
@@ -50,6 +51,7 @@ def write_food_catalog(project_root):
 
 class TrackerChecks(unittest.TestCase):
     def setUp(self):
+        self.enterContext(patch.dict(os.environ, {"IACES_ACCOUNT_DATABASE": "", "IACES_HOSTED_SESSION_DIR": ""}))
         self.folder = tempfile.TemporaryDirectory()
         self.addCleanup(self.folder.cleanup)
         root = Path(self.folder.name)
